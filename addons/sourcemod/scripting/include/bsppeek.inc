@@ -28,7 +28,7 @@
 
 // Misc
 // Engine's internal map path string. Returns string length.
-native int  BSP_MapPathName(char[] buf, int maxlen);
+native int BSP_MapPathName(char[] buf, int maxlen);
 
 // Health check: bitmask of subsystems that resolved + sanity-checked OK.
 // Distinguishes "map has no such data" from "a signature broke after an update".
@@ -37,19 +37,16 @@ native int  BSP_MapPathName(char[] buf, int maxlen);
 //   0x04 cboxbrush_t SIMD table present     0x40 disk BSP lumps loaded
 //   0x08 visibility blob present
 // Returns 0 when g_BSPData is unresolved or pointing at garbage.
-native int  BSP_SelfTest();
+native int BSP_SelfTest();
 
 // Engine build / patch version from the game dir's steam.inf.
 // Returns ServerVersion (0 if unreadable), writes "ServerVersion=N PatchVersion=X ProductName=Y" into buf.
 // steam.inf bumps every update, so diff it against known-good build (with BSP_SelfTest) when a signature breaks.
-native int  BSP_EngineBuild(char[] buf, int maxlen);
+native int BSP_EngineBuild(char[] buf, int maxlen);
 
-// Debug: hex-dump CCollisionBSPData bytes from [startOff, endOff) to SourceMod log.
-// Used to RE field offsets. Range clamped server-side.
-native void BSP_DebugDumpCBSP(int startOff, int endOff);
-// Debug: read pointer at CCollisionBSPData+ptrOff, dump `bytes` bytes from there.
-// UNSAFE: bad ptrOff may crash. Use only with known-pointer offsets.
-native void BSP_DebugDumpCBSPPtr(int ptrOff, int bytes);
+// Returned for "no height" (BSP_DispHeightAt and its kin, BSP_WaterSurfaceZAt).
+// Searches return -1 for "nothing found", and their maxDist <= 0 means no limit.
+#define BSPP_NO_HEIGHT -1.0e30
 
 #include <bsppeek/data>
 #include <bsppeek/seam>
@@ -79,7 +76,6 @@ public void __ext_bsppeek_SetNTVOptional()
     MarkNativeAsOptional("BSP_SelfTest");
     MarkNativeAsOptional("BSP_EngineBuild");
     MarkNativeAsOptional("BSP_DebugDumpCBSP");
-    MarkNativeAsOptional("BSP_DebugDumpCBSPPtr");
     MarkNativeAsOptional("BSP_NumBrushes");
     MarkNativeAsOptional("BSP_NumBrushSides");
     MarkNativeAsOptional("BSP_NumLeaves");
@@ -108,7 +104,6 @@ public void __ext_bsppeek_SetNTVOptional()
     MarkNativeAsOptional("BSP_BrushSideTexData");
     MarkNativeAsOptional("BSP_BrushSidePlaneIndex");
     MarkNativeAsOptional("BSP_BrushSideMaterial");
-    MarkNativeAsOptional("BSP_BrushIsBoxAuth");
     MarkNativeAsOptional("BSP_PointInBrush");
     MarkNativeAsOptional("BSP_PointContentsBrushes");
     MarkNativeAsOptional("BSP_BrushColumnSpan");
@@ -123,7 +118,7 @@ public void __ext_bsppeek_SetNTVOptional()
     MarkNativeAsOptional("BSP_OverlayStep");
     MarkNativeAsOptional("BSP_OverlayKinds");
     MarkNativeAsOptional("BSP_OverlayQueue");
-    MarkNativeAsOptional("BSP_OverlayHibernate");
+    MarkNativeAsOptional("BSP_OverlayNearest");
     MarkNativeAsOptional("BSP_HeadSeamCatch");
     MarkNativeAsOptional("BSP_SeamCandidates");
     MarkNativeAsOptional("BSP_TexturebugCatch");
@@ -200,9 +195,6 @@ public void __ext_bsppeek_SetNTVOptional()
     MarkNativeAsOptional("BSP_FaceVertex");
     MarkNativeAsOptional("BSP_FaceCentroid");
     MarkNativeAsOptional("BSP_FaceMaterialName");
-    MarkNativeAsOptional("BSP_VisClusterCount");
-    MarkNativeAsOptional("BSP_ClusterVisible");
-    MarkNativeAsOptional("BSP_LeafVisible");
     MarkNativeAsOptional("BSP_CubemapCount");
     MarkNativeAsOptional("BSP_CubemapOrigin");
     MarkNativeAsOptional("BSP_CubemapSize");
@@ -265,13 +257,13 @@ public void __ext_bsppeek_SetNTVOptional()
     MarkNativeAsOptional("BSP_RtStaticPropSolid");
     MarkNativeAsOptional("BSP_RtStaticPropSolidFlags");
     MarkNativeAsOptional("BSP_RtStaticPropModelName");
-    MarkNativeAsOptional("BSP_StaticPropAtRay");
-    MarkNativeAsOptional("BSP_StaticPropProbe");
-    MarkNativeAsOptional("BSP_StaticPropTriCount");
-    MarkNativeAsOptional("BSP_StaticPropTri");
-    MarkNativeAsOptional("BSP_StaticPropNearestTri");
+    MarkNativeAsOptional("BSP_RtStaticPropAtRay");
+    MarkNativeAsOptional("BSP_RtStaticPropProbe");
+    MarkNativeAsOptional("BSP_RtStaticPropTriCount");
+    MarkNativeAsOptional("BSP_RtStaticPropTri");
+    MarkNativeAsOptional("BSP_RtStaticPropNearestTri");
     MarkNativeAsOptional("BSP_StaticPropTraceHull");
-    MarkNativeAsOptional("BSP_StaticPropHullSweep");
+    MarkNativeAsOptional("BSP_RtStaticPropHullSweep");
     MarkNativeAsOptional("BSP_StaticPropDebug");
     MarkNativeAsOptional("BSP_TraceHull");
     MarkNativeAsOptional("BSP_SurfacePropsReady");
@@ -279,6 +271,7 @@ public void __ext_bsppeek_SetNTVOptional()
     MarkNativeAsOptional("BSP_SurfacePropName");
     MarkNativeAsOptional("BSP_SurfacePropIndex");
     MarkNativeAsOptional("BSP_SurfacePropData");
+    MarkNativeAsOptional("BSP_SurfacePropAddress");
     MarkNativeAsOptional("BSP_SurfacePropDump");
     MarkNativeAsOptional("BSP_LeafWaterCount");
     MarkNativeAsOptional("BSP_LeafWaterData");

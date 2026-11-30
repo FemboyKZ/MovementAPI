@@ -1007,12 +1007,12 @@ static float RefineDispNormalZ(const float contactPos[3], float rawNormalZ)
 {
 	float normal[3];
 	float surfZ = BSP_DispSurfaceNormalAt(contactPos[0], contactPos[1], normal);
-	if (surfZ > BSP_DISP_NO_HIT && FloatAbs(surfZ - contactPos[2]) <= 4.0)
+	if (surfZ > BSPP_NO_HEIGHT && FloatAbs(surfZ - contactPos[2]) <= 4.0)
 	{
 		return normal[2];
 	}
 	float v0[3], v1[3], v2[3];
-	if (BSP_DispNearestTri(contactPos, 4.0, normal, v0, v1, v2) > BSP_DISP_NO_HIT)
+	if (BSP_DispNearestTri(contactPos, 4.0, normal, v0, v1, v2) >= 0.0)
 	{
 		return normal[2];
 	}
@@ -1026,7 +1026,7 @@ static float RefineDispNormalZ(const float contactPos[3], float rawNormalZ)
 		{
 			surfZ = BSP_DispSurfaceNormalAt(contactPos[0] + dx * PX_WALL_HALF_WIDTH, contactPos[1] + dy * PX_WALL_HALF_WIDTH, normal);
 			float diff = FloatAbs(surfZ - contactPos[2]);
-			if (surfZ > BSP_DISP_NO_HIT && diff <= bestDiff)
+			if (surfZ > BSPP_NO_HEIGHT && diff <= bestDiff)
 			{
 				bestDiff = diff;
 				bestNormalZ = normal[2];
@@ -1154,6 +1154,10 @@ static bool BoxPairOrderOK(const float samplePos[3], float seamZ, int lowerBox, 
 
 	int brushes[128];
 	int count = BSP_LeafBrushes(leaf, brushes, sizeof(brushes));
+	if (count > sizeof(brushes))
+	{
+		count = sizeof(brushes);
+	}
 	int lowerPos = -1;
 	int upperPos = -1;
 	for (int i = 0; i < count; i++)
