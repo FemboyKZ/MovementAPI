@@ -1006,13 +1006,13 @@ static bool FloorProtrudesFromWall(int client, const float wallPos[3], const flo
 static float RefineDispNormalZ(const float contactPos[3], float rawNormalZ)
 {
 	float normal[3];
-	float surfZ = BSP_DispSurfaceNormalAt(contactPos[0], contactPos[1], normal);
+	float surfZ = BSP_DispHeightAt(contactPos[0], contactPos[1], _, normal);
 	if (surfZ > BSPP_NO_HEIGHT && FloatAbs(surfZ - contactPos[2]) <= 4.0)
 	{
 		return normal[2];
 	}
-	float v0[3], v1[3], v2[3];
-	if (BSP_DispNearestTri(contactPos, 4.0, normal, v0, v1, v2) >= 0.0)
+	int dispIdx;
+	if (BSP_DispNearestTri(contactPos, 4.0, dispIdx, normal) >= 0.0)
 	{
 		return normal[2];
 	}
@@ -1024,7 +1024,7 @@ static float RefineDispNormalZ(const float contactPos[3], float rawNormalZ)
 	{
 		for (int dy = -1; dy <= 1; dy++)
 		{
-			surfZ = BSP_DispSurfaceNormalAt(contactPos[0] + dx * PX_WALL_HALF_WIDTH, contactPos[1] + dy * PX_WALL_HALF_WIDTH, normal);
+			surfZ = BSP_DispHeightAt(contactPos[0] + dx * PX_WALL_HALF_WIDTH, contactPos[1] + dy * PX_WALL_HALF_WIDTH, _, normal);
 			float diff = FloatAbs(surfZ - contactPos[2]);
 			if (surfZ > BSPP_NO_HEIGHT && diff <= bestDiff)
 			{
@@ -1088,17 +1088,12 @@ static int PxSeamVerdict(const float origin[3], float seamZ, float contactNormal
 // One wall column. Rejects need a confirmed-bad signal, anything unclear is -1.
 static int PxSeamVerdictAt(const float samplePos[3], float seamZ)
 {
-	// CSGO box-optimized walls live in the cboxbrush table, invisible to the cbrush finder below.
+	// CSGO box-optimized walls live in the cboxbrush table, invisible to the cbrush finder below. Both boxes are player-solid.
 	int lowerBox, upperBox;
 	if (BSP_FindBoxBrushPairAtSeam(samplePos, seamZ, lowerBox, upperBox))
 	{
 		int lowerContents = BSP_BoxBrushContents(lowerBox);
 		int upperContents = BSP_BoxBrushContents(upperBox);
-		if ((lowerContents & BSPP_MASK_PLAYERCOLLIDE) == 0
-			|| (upperContents & BSPP_MASK_PLAYERCOLLIDE) == 0)
-		{
-			return 0;
-		}
 		// The lower box's top only wins the fraction-0 stalemate if tested first.
 		// Clip pairs surf regardless of order.
 		int clipMask = BSPP_CONTENTS_PLAYERCLIP | BSPP_CONTENTS_MONSTERCLIP;
@@ -1114,7 +1109,7 @@ static int PxSeamVerdictAt(const float samplePos[3], float seamZ)
 	int lower, upper, leaf, lowerPos, upperPos;
 	if (BSP_LeafBrushPairAtSeam(samplePos, seamZ, lower, upper, leaf, lowerPos, upperPos))
 	{
-		if ((BSP_BrushContents(lower) & BSPP_MASK_PLAYERCOLLIDE) == 0)
+		if ((BSP_BrushContents(lower) & BSPP_MASK_PLAYERSOLID) == 0)
 		{
 			return 0;
 		}
@@ -1125,7 +1120,7 @@ static int PxSeamVerdictAt(const float samplePos[3], float seamZ)
 	// Unresolved cases stay -1: brush-entity walls, leaf-boundary flush pairs, displacements.
 	if (lower >= 0 && upper >= 0)
 	{
-		if ((BSP_BrushContents(lower) & BSPP_MASK_PLAYERCOLLIDE) == 0)
+		if ((BSP_BrushContents(lower) & BSPP_MASK_PLAYERSOLID) == 0)
 		{
 			return 0;
 		}
@@ -1222,7 +1217,7 @@ static bool CheckTexturebug(int client, const float origin[3], float seamZ)
 			}
 			float vPerp = FloatAbs(gF_Velocity[client][axis]);
 			float maxVPerp = -velZ * DIST_EPSILON / (mx[2] - mn[2] + hullHeight);
-			if (vPerp >= maxVPerp || !(BSP_BoxBrushContents(i) & BSPP_MASK_PLAYERCOLLIDE))
+			if (vPerp >= maxVPerp || !(BSP_BoxBrushContents(i) & BSPP_MASK_PLAYERSOLID))
 			{
 				continue;
 			}
