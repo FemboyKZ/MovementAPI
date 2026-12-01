@@ -1199,7 +1199,7 @@ static bool CheckTexturebug(int client, const float origin[3], float seamZ)
 	// gB_Ducking predates this tick's Duck, m_vecMaxs lags until PostThink.
 	float hullHeight = GetEntProp(client, Prop_Send, "m_bDucked") ? HULL_DUCK : HULL_STAND;
 
-	int n = BSP_NumBoxBrushes();
+	int n = BSP_BoxBrushCount();
 	for (int i = 0; i < n; i++)
 	{
 		float mn[3], mx[3];
