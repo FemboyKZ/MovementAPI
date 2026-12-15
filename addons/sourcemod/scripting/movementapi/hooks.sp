@@ -1,18 +1,14 @@
 #define NON_JUMP_VELOCITY     140.0
-#define DISP_REFINE_MIN_NORMAL_Z 0.99
+// TryPlayerMove rounds fractions below this to 0.
+#define FRACTION_ZERO         0.0001
 
-#define PX_TOP_NORMAL_Z       0.999
-#define PX_WALL_PROBE_DIST    40.0
-#define PX_WALL_DIRS          8
-#define PX_WALL_NORMAL_Z      0.3
-#define PX_WALL_HALF_WIDTH    16.0
-#define PX_WALL_PRESS_MARGIN  2.0
-#define PX_FLOOR_PROBE_DROP   2.0
-#define PX_FLOOR_PROBE_TOL    4.0
+#define CLIP_NONE             0
+#define CLIP_EDGEBUG          1
+#define CLIP_PIXELSURF        2
+#define CLIP_TEXTUREBUG       3
+#define CLIP_HEADBOUNCE       4
 
-#define DIST_EPSILON          0.03125
-#define HULL_STAND            72.0
-#define HULL_DUCK             54.0
+#define WL_WAIST              2
 
 static DynamicDetour H_OnPlayerMove;
 static DynamicDetour H_OnDuck;
@@ -24,10 +20,7 @@ static DynamicDetour H_OnWalkMove;
 static DynamicDetour H_OnCategorizePosition;
 static DynamicDetour H_OnTryPlayerMove;
 static DynamicHook H_OnTracePlayerBBox;
-static bool gB_TraceHookAvailable;
-static bool gB_TraceHookAttempted;
-static bool gB_TraceHookFired;
-static Address moveHelperAddr;
+static bool gB_TraceHookAttached;
 static bool gB_TryPlayerMoveThisTick[MAXPLAYERS + 1];
 static bool gB_AirAcceleratedThisTick[MAXPLAYERS + 1];
 
@@ -43,10 +36,12 @@ static bool gB_InTryPlayerMove[MAXPLAYERS + 1];
 static bool gB_SeededFirstTrace[MAXPLAYERS + 1];
 static float gF_SeedFirstDest[MAXPLAYERS + 1][3];
 static float gF_TraceDist[MAXPLAYERS + 1][MAX_BUMPS];
+static float gF_TraceFraction[MAXPLAYERS + 1][MAX_BUMPS];
 
-static bool gB_PendingEdgebug[MAXPLAYERS + 1];
-static float gF_PendingEdgebugOrigin[MAXPLAYERS + 1][3];
-static float gF_PendingEdgebugVelocity[MAXPLAYERS + 1][3];
+static int gI_PendingClip[MAXPLAYERS + 1];
+static int gI_PendingClipCmdnum[MAXPLAYERS + 1];
+static float gF_PendingClipOrigin[MAXPLAYERS + 1][3];
+static float gF_PendingClipVelocity[MAXPLAYERS + 1][3];
 
 float gF_Origin[MAXPLAYERS + 1][3];
 float gF_Velocity[MAXPLAYERS + 1][3];
@@ -74,23 +69,11 @@ float gF_PostAAVelocity[MAXPLAYERS + 1][3];
 bool gB_OldWalkMoved[MAXPLAYERS + 1];
 
 int gI_CollisionCount[MAXPLAYERS + 1];
-static int gI_PreMoveTouchCount[MAXPLAYERS + 1];
 
 float gF_TraceStartOrigin[MAXPLAYERS + 1][MAX_BUMPS][3];
 float gF_TraceEndOrigin[MAXPLAYERS + 1][MAX_BUMPS][3];
 float gF_TraceNormal[MAXPLAYERS + 1][MAX_BUMPS][3];
 
-int gI_PendingEdgebugCmdnum[MAXPLAYERS + 1];
-int gI_LastEdgebugCmdnum[MAXPLAYERS + 1];
-int gI_LastPixelsurfCmdnum[MAXPLAYERS + 1];
-int gI_LastTexturebugCmdnum[MAXPLAYERS + 1];
-
-bool gB_BSPPeekReady;
-
-void UpdateBSPPeekStatus()
-{
-	gB_BSPPeekReady = BSPPeek_Available() && (BSP_SelfTest() & 0x03) == 0x03;
-}
 
 void HookGameMovementFunctions()
 {
@@ -104,17 +87,10 @@ void HookGameMovementFunctions()
 	HookGameMovementFunction(H_OnCategorizePosition, "CGameMovement::CategorizePosition", DHooks_OnCategorizePosition_Pre, DHooks_OnCategorizePosition_Post);
 	HookGameMovementFunction(H_OnTryPlayerMove, "CGameMovement::TryPlayerMove", DHooks_OnTryPlayerMove_Pre, DHooks_OnTryPlayerMove_Post);
 
-	moveHelperAddr = GameConfGetAddress(gH_GameData, "sm_pSingleton");
-	if (!moveHelperAddr)
-	{
-		LogError("Failed to find IMoveHelper::sm_pSingleton, the touch list fallback is disabled.");
-	}
-
 	H_OnTracePlayerBBox = DynamicHook.FromConf(gH_GameData, "CGameMovement::TracePlayerBBox");
-	gB_TraceHookAvailable = H_OnTracePlayerBBox != null;
-	if (!gB_TraceHookAvailable)
+	if (!H_OnTracePlayerBBox)
 	{
-		LogError("CGameMovement::TracePlayerBBox unavailable, using the MoveHelper touch list instead.");
+		SetFailState("Failed to find CGameMovement::TracePlayerBBox config");
 	}
 }
 
@@ -491,7 +467,7 @@ public MRESReturn DHooks_OnPlayerMove_Pre(Address pThis)
 	gB_TryPlayerMoveThisTick[client] = false;
 	gB_AirAcceleratedThisTick[client] = false;
 	gI_CollisionCount[client] = 0;
-	gB_PendingEdgebug[client] = false;
+	gI_PendingClip[client] = CLIP_NONE;
 
 	Action result = UpdateMoveData(pThis, client, Call_OnPlayerMovePre);
 
@@ -554,15 +530,20 @@ public MRESReturn DHooks_OnCategorizePosition_Post(Address pThis)
 	}
 	bool ground = Movement_GetOnGround(client);
 
-	if (gB_PendingEdgebug[client])
+	// Only a tick that ends in the air counts.
+	if (gI_PendingClip[client] != CLIP_NONE)
 	{
-		if (!ground && gI_PendingEdgebugCmdnum[client] == gI_Cmdnum[client]
-			&& gI_LastEdgebugCmdnum[client] != gI_Cmdnum[client])
+		if (!ground && gI_PendingClipCmdnum[client] == gI_Cmdnum[client])
 		{
-			gI_LastEdgebugCmdnum[client] = gI_Cmdnum[client];
-			Call_OnPlayerEdgebug(client, gF_PendingEdgebugOrigin[client], gF_PendingEdgebugVelocity[client]);
+			switch (gI_PendingClip[client])
+			{
+				case CLIP_EDGEBUG: Call_OnPlayerEdgebug(client, gF_PendingClipOrigin[client], gF_PendingClipVelocity[client]);
+				case CLIP_PIXELSURF: Call_OnPlayerPixelsurf(client, gF_PendingClipOrigin[client], gF_PendingClipVelocity[client]);
+				case CLIP_TEXTUREBUG: Call_OnPlayerTexturebug(client, gF_PendingClipOrigin[client], gF_PendingClipVelocity[client]);
+				case CLIP_HEADBOUNCE: Call_OnPlayerHeadbounce(client, gF_PendingClipOrigin[client], gF_PendingClipVelocity[client]);
+			}
 		}
-		gB_PendingEdgebug[client] = false;
+		gI_PendingClip[client] = CLIP_NONE;
 	}
 
 	// Ground state changed!
@@ -638,24 +619,19 @@ public MRESReturn DHooks_OnTryPlayerMove_Pre(Address pThis, DHookReturn hReturn,
 		gF_TraceEndOrigin[client][i] = NULL_VECTOR;
 		gF_TraceNormal[client][i] = NULL_VECTOR;
 		gF_TraceDist[client][i] = 0.0;
+		gF_TraceFraction[client][i] = 0.0;
 	}
 	gI_CollisionCount[client] = 0;
-	gI_PreMoveTouchCount[client] = GetTouchListCount();
 	gB_InTryPlayerMove[client] = true;
 	gB_SeededFirstTrace[client] = false;
 
-	// CGameMovement is a singleton, hook it once. HookRaw can throw, so never retry.
-	if (gB_TraceHookAvailable && !gB_TraceHookAttempted)
+	// CGameMovement is a singleton, first seen here: hook it once.
+	if (!gB_TraceHookAttached)
 	{
-		gB_TraceHookAttempted = true;
-		gB_TraceHookAvailable = false;
+		gB_TraceHookAttached = true;
 		if (H_OnTracePlayerBBox.HookRaw(Hook_Post, pThis, DHooks_OnTracePlayerBBox_Post) == INVALID_HOOK_ID)
 		{
-			LogError("Failed to hook CGameMovement::TracePlayerBBox, using the MoveHelper touch list instead.");
-		}
-		else
-		{
-			gB_TraceHookAvailable = true;
+			SetFailState("Failed to hook CGameMovement::TracePlayerBBox");
 		}
 	}
 
@@ -671,6 +647,7 @@ public MRESReturn DHooks_OnTryPlayerMove_Pre(Address pThis, DHookReturn hReturn,
 			DHookGetParamObjectPtrVarVector(hParams, 2, TRACE_ENDPOS, ObjectValueType_Vector, gF_TraceEndOrigin[client][0]);
 			DHookGetParamObjectPtrVarVector(hParams, 2, TRACE_NORMAL, ObjectValueType_Vector, gF_TraceNormal[client][0]);
 			gF_TraceDist[client][0] = DHookGetParamObjectPtrVar(hParams, 2, TRACE_DIST, ObjectValueType_Float);
+			gF_TraceFraction[client][0] = fraction;
 			gI_CollisionCount[client] = 1;
 			gB_SeededFirstTrace[client] = true;
 			DHookGetParamVector(hParams, 1, gF_SeedFirstDest[client]);
@@ -700,8 +677,6 @@ public MRESReturn DHooks_OnTracePlayerBBox_Post(Address pThis, DHookParam hParam
 	{
 		return MRES_Ignored;
 	}
-	gB_TraceHookFired = true;
-
 	float start[3], end[3];
 	DHookGetParamVector(hParams, 1, start);
 	DHookGetParamVector(hParams, 2, end);
@@ -737,50 +712,12 @@ public MRESReturn DHooks_OnTracePlayerBBox_Post(Address pThis, DHookParam hParam
 	DHookGetParamObjectPtrVarVector(hParams, 5, TRACE_ENDPOS, ObjectValueType_Vector, gF_TraceEndOrigin[client][idx]);
 	DHookGetParamObjectPtrVarVector(hParams, 5, TRACE_NORMAL, ObjectValueType_Vector, gF_TraceNormal[client][idx]);
 	gF_TraceDist[client][idx] = DHookGetParamObjectPtrVar(hParams, 5, TRACE_DIST, ObjectValueType_Float);
+	gF_TraceFraction[client][idx] = fraction;
 	if (idx == gI_CollisionCount[client])
 	{
 		gI_CollisionCount[client] = idx + 1;
 	}
 	return MRES_Ignored;
-}
-
-static int GetTouchListCount()
-{
-	if (!moveHelperAddr)
-	{
-		return 0;
-	}
-	return LoadFromAddress(moveHelperAddr + view_as<Address>(8) + view_as<Address>(12), NumberType_Int32);
-}
-
-// The touch list is only reset once per tick, so earlier entries are from a previous TryPlayerMove.
-static void ReadTouchListCollisions(int client)
-{
-	int first = gI_PreMoveTouchCount[client];
-	int touchCount = GetTouchListCount() - first;
-	if (touchCount > MAX_BUMPS)
-	{
-		touchCount = MAX_BUMPS;
-	}
-	else if (touchCount < 0)
-	{
-		touchCount = 0;
-	}
-	if (touchCount == 0)
-	{
-		return;
-	}
-
-	Address elements = LoadFromAddress(moveHelperAddr + view_as<Address>(8) + view_as<Address>(16), NumberType_Int32);
-	for (int i = 0; i < touchCount; i++)
-	{
-		Trace trace = Trace(elements + view_as<Address>((first + i) * 96) + view_as<Address>(12));
-		trace.startpos.ToArray(gF_TraceStartOrigin[client][i]);
-		trace.endpos.ToArray(gF_TraceEndOrigin[client][i]);
-		trace.plane.normal.ToArray(gF_TraceNormal[client][i]);
-		gF_TraceDist[client][i] = trace.plane.dist;
-	}
-	gI_CollisionCount[client] = touchCount;
 }
 
 public MRESReturn DHooks_OnTryPlayerMove_Post(Address pThis, DHookReturn hReturn, DHookParam hParams)
@@ -798,100 +735,21 @@ public MRESReturn DHooks_OnTryPlayerMove_Post(Address pThis, DHookReturn hReturn
 
 	gB_TryPlayerMoveThisTick[client] = true;
 
-	// Use the touch list until the hook is seen working.
-	if (!gB_TraceHookFired && gI_CollisionCount[client] == 0)
+	// Started in the air: walking on ground keeps FL_ONGROUND set.
+	if ((GetEntityFlags(client) & FL_ONGROUND) == 0 && Movement_GetMovetype(client) == MOVETYPE_WALK)
 	{
-		ReadTouchListCollisions(client);
-	}
-
-	// bestNormalZ drives detection and may be disp-refined.
-	// PxSeamVerdict gets the raw plane values, since plane dist is only a world height for a truly axial plane.
-	float bestNormalZ = 0.0;
-	float bestRawNormalZ = 0.0;
-	float seamZ = 0.0;
-	for (int i = 0; i < gI_CollisionCount[client]; i++)
-	{
-		float rawNormalZ = gF_TraceNormal[client][i][2];
-		float normalZ = rawNormalZ;
-		// Hull normals are coarse at displacement seams. Check the mesh's true tri normal.
-		if (gB_BSPPeekReady && rawNormalZ >= DISP_REFINE_MIN_NORMAL_Z && rawNormalZ < PX_TOP_NORMAL_Z)
+		int clip = ClassifyAirClip(client);
+		// WaterMove's clips are swimming, but a head bounce happens in water too (collisions 6.4, 6.5).
+		if (clip != CLIP_HEADBOUNCE && GetEntProp(client, Prop_Data, "m_nWaterLevel") >= WL_WAIST)
 		{
-			normalZ = RefineDispNormalZ(gF_TraceEndOrigin[client][i], rawNormalZ);
+			clip = CLIP_NONE;
 		}
-		if (normalZ > bestNormalZ)
+		if (clip != CLIP_NONE)
 		{
-			bestNormalZ = normalZ;
-			bestRawNormalZ = rawNormalZ;
-			seamZ = gF_TraceDist[client][i];
-		}
-	}
-
-	// An edgebug requires the player to start the tick airborne.
-	// Walking on ground keeps FL_ONGROUND set, so it never qualifies.
-	bool startedAirborne = (GetEntityFlags(client) & FL_ONGROUND) == 0;
-
-	// Edgebug / pixelsurf detection.
-	// PX_TOP_NORMAL_Z is deliberately far stricter than the engine's 0.7 standable cutoff:
-	// an edgebug is a flat-floor clip that zeroes vertical velocity mid-tick, so a plain slope contact must not qualify.
-	if (bestNormalZ >= PX_TOP_NORMAL_Z)
-	{
-		float currentOrigin[3], groundEndPoint[3];
-
-		GameMove_GetOrigin(pThis, currentOrigin);
-		float mins[3] = {-16.0, -16.0, 0.0};
-		float maxs[3] = {16.0, 16.0, 0.0};
-
-		groundEndPoint = currentOrigin;
-		groundEndPoint[2] -= 2.0;
-		TR_TraceHullFilter(currentOrigin, groundEndPoint, mins, maxs, MASK_PLAYERSOLID, TraceEntityFilterPlayers, client);
-		bool noGroundUnderfoot = !TR_DidHit();
-
-		// Pixelsurf takes priority over an edgebug this tick.
-		bool pixelsurfed = false;
-		if (noGroundUnderfoot)
-		{
-			// 1 surfable, 0 dead seam, -1 unresolved. Only -1 falls back to the ray probes.
-			int bspVerdict = -1;
-			if (gB_BSPPeekReady)
-			{
-				bspVerdict = PxSeamVerdict(currentOrigin, seamZ, bestRawNormalZ);
-			}
-			bool onSeam;
-			if (bspVerdict >= 0)
-			{
-				onSeam = bspVerdict == 1;
-			}
-			else
-			{
-				float wallPos[3], wallNorm[3];
-				onSeam = GetPressedWall(client, currentOrigin, wallPos, wallNorm)
-					&& !FloorProtrudesFromWall(client, wallPos, wallNorm, currentOrigin[2]);
-			}
-			if (onSeam)
-			{
-				pixelsurfed = true;
-				if (gI_LastPixelsurfCmdnum[client] != gI_Cmdnum[client])
-				{
-					gI_LastPixelsurfCmdnum[client] = gI_Cmdnum[client];
-					Call_OnPlayerPixelsurf(client, gF_Origin[client], gF_Velocity[client]);
-				}
-			}
-		}
-
-		// Reports the same flat topside plane, but from near the brush's bottom.
-		// Without bsppeek these ticks fall through to the edgebug path.
-		bool texturebugged = false;
-		if (!pixelsurfed && gB_BSPPeekReady)
-		{
-			texturebugged = CheckTexturebug(client, gF_Origin[client], seamZ);
-		}
-
-		if (startedAirborne && !pixelsurfed && !texturebugged)
-		{
-			gB_PendingEdgebug[client] = true;
-			gI_PendingEdgebugCmdnum[client] = gI_Cmdnum[client];
-			gF_PendingEdgebugOrigin[client] = gF_Origin[client];
-			gF_PendingEdgebugVelocity[client] = gF_Velocity[client];
+			gI_PendingClip[client] = clip;
+			gI_PendingClipCmdnum[client] = gI_Cmdnum[client];
+			gF_PendingClipOrigin[client] = gF_Origin[client];
+			gF_PendingClipVelocity[client] = gF_Velocity[client];
 		}
 	}
 
@@ -906,94 +764,72 @@ public MRESReturn DHooks_OnTryPlayerMove_Post(Address pThis, DHookReturn hReturn
 	}
 }
 
-// Pixelsurf 1/2: is the player pressed flush against a wall, and if so which one?
-static bool GetPressedWall(int client, const float origin[3], float wallPos[3], float wallNorm[3])
+// Reads what the move's traces reported, so it needs no map data and agrees with the engine's own test order.
+// A floor (the engine's sv_walkable_normal) clipped in the air is one of:
+// - texturebug: the plane is above where its bump started, a box top misreported from below (collisions 7.1);
+// - pixelsurf: hit at fraction 0, then a wall at fraction 0, so the hull hovers beside the seam (collisions 4);
+// - edgebug: any other, while falling.
+// A ceiling hit at fraction 0 while rising, then a wall at fraction 0, is a head bounce (collisions 6.5).
+static int ClassifyAirClip(int client)
 {
-	float heights[2];
-	heights[0] = 18.0;
-	heights[1] = 40.0;
-
-	for (int h = 0; h < sizeof(heights); h++)
+	float walkableZ = GetWalkableNormalZ();
+	int floor = -1, ceiling = -1;
+	for (int i = 0; i < gI_CollisionCount[client]; i++)
 	{
-		float start[3];
-		start = origin;
-		start[2] += heights[h];
-
-		for (int d = 0; d < PX_WALL_DIRS; d++)
+		if (gF_TraceNormal[client][i][2] > walkableZ)
 		{
-			float yaw = DegToRad(d * (360.0 / PX_WALL_DIRS));
-			float dir[3];
-			dir[0] = Cosine(yaw);
-			dir[1] = Sine(yaw);
-
-			float end[3];
-			end[0] = start[0] + dir[0] * PX_WALL_PROBE_DIST;
-			end[1] = start[1] + dir[1] * PX_WALL_PROBE_DIST;
-			end[2] = start[2];
-
-			TR_TraceRayFilter(start, end, MASK_PLAYERSOLID, RayType_EndPoint, TraceEntityFilterPlayers, client);
-			if (!TR_DidHit())
-			{
-				continue;
-			}
-
-			float normal[3];
-			TR_GetPlaneNormal(null, normal);
-			if (FloatAbs(normal[2]) >= PX_WALL_NORMAL_Z)
-			{
-				continue;
-			}
-
-			float hitPos[3];
-			TR_GetEndPosition(hitPos);
-			float perp = FloatAbs((start[0] - hitPos[0]) * normal[0] + (start[1] - hitPos[1]) * normal[1]);
-			float support = PX_WALL_HALF_WIDTH * (FloatAbs(normal[0]) + FloatAbs(normal[1]));
-			if (perp <= support + PX_WALL_PRESS_MARGIN)
-			{
-				wallPos = hitPos;
-				wallNorm = normal;
-				return true;
-			}
+			floor = i;
+			break;
+		}
+		if (ceiling < 0 && gF_TraceNormal[client][i][2] < -walkableZ)
+		{
+			ceiling = i;
 		}
 	}
-	return false;
+	if (floor < 0)
+	{
+		return ceiling >= 0 && gF_Velocity[client][2] > 0.0 && WallAtZeroAfter(client, ceiling, walkableZ)
+			&& !CeilingOverHull(client) ? CLIP_HEADBOUNCE : CLIP_NONE;
+	}
+	// plane.dist is a height only on a +Z plane.
+	if (gF_TraceNormal[client][floor][2] >= 0.9999
+		&& gF_TraceDist[client][floor] > gF_TraceStartOrigin[client][floor][2] + 0.001)
+	{
+		return CLIP_TEXTUREBUG;
+	}
+	if (WallAtZeroAfter(client, floor, walkableZ))
+	{
+		return CLIP_PIXELSURF;
+	}
+	return gF_Velocity[client][2] < 0.0 ? CLIP_EDGEBUG : CLIP_NONE;
 }
 
-// Pixelsurf 2/2: does a real, walkable floor protrude from the wall at the catch height?
-static bool FloorProtrudesFromWall(int client, const float wallPos[3], const float wallNorm[3], float catchZ)
+// A head bounce's ceiling is the upper brush beside the hull, so a rise straight up from the start is clear.
+// Under a real ceiling, pressed into a wall, the traces match a head bounce, but this rise is blocked.
+static bool CeilingOverHull(int client)
 {
-	float outs[2];
-	outs[0] = 4.0;
-	outs[1] = 8.0;
-
-	for (int i = 0; i < sizeof(outs); i++)
+	// m_vecMaxs lags a duck until PostThink.
+	float mins[3] = { -16.0, -16.0, 0.0 }, maxs[3] = { 16.0, 16.0, 72.0 }, end[3];
+	if (GetEntProp(client, Prop_Send, "m_bDucked"))
 	{
-		float start[3];
-		start[0] = wallPos[0] + wallNorm[0] * outs[i];
-		start[1] = wallPos[1] + wallNorm[1] * outs[i];
-		start[2] = catchZ + PX_FLOOR_PROBE_DROP;
+		maxs[2] = 54.0;
+	}
+	end = gF_Origin[client];
+	end[2] += 2.0;
+	TR_TraceHullFilter(gF_Origin[client], end, mins, maxs, MASK_PLAYERSOLID, TraceEntityFilterPlayers, client);
+	return TR_DidHit();
+}
 
-		float end[3];
-		end[0] = start[0];
-		end[1] = start[1];
-		end[2] = catchZ - PX_FLOOR_PROBE_DROP;
-
-		TR_TraceRayFilter(start, end, MASK_PLAYERSOLID, RayType_EndPoint, TraceEntityFilterPlayers, client);
-		if (!TR_DidHit())
-		{
-			continue;
-		}
-
-		float normal[3];
-		TR_GetPlaneNormal(null, normal);
-		if (normal[2] < PX_TOP_NORMAL_Z)
-		{
-			continue;
-		}
-
-		float hitPos[3];
-		TR_GetEndPosition(hitPos);
-		if (FloatAbs(hitPos[2] - catchZ) <= PX_FLOOR_PROBE_TOL)
+// The hit at index was at fraction 0, and so was a later wall hit: the hull is held at a seam.
+static bool WallAtZeroAfter(int client, int index, float walkableZ)
+{
+	if (gF_TraceFraction[client][index] >= FRACTION_ZERO)
+	{
+		return false;
+	}
+	for (int i = index + 1; i < gI_CollisionCount[client]; i++)
+	{
+		if (FloatAbs(gF_TraceNormal[client][i][2]) <= walkableZ && gF_TraceFraction[client][i] < FRACTION_ZERO)
 		{
 			return true;
 		}
@@ -1001,235 +837,14 @@ static bool FloorProtrudesFromWall(int client, const float wallPos[3], const flo
 	return false;
 }
 
-// True tri normal z of the disp collision mesh at a contact, rawNormalZ if no disp there.
-// XY surface query first (picks the tread, not a seam riser), nearest-tri as fallback.
-static float RefineDispNormalZ(const float contactPos[3], float rawNormalZ)
+static float GetWalkableNormalZ()
 {
-	float normal[3];
-	float surfZ = BSP_DispHeightAt(contactPos[0], contactPos[1], _, normal);
-	if (surfZ > BSPP_NO_HEIGHT && FloatAbs(surfZ - contactPos[2]) <= 4.0)
+	static ConVar sv_walkable_normal;
+	if (sv_walkable_normal == null)
 	{
-		return normal[2];
+		sv_walkable_normal = FindConVar("sv_walkable_normal");
 	}
-	int dispIdx;
-	if (BSP_DispNearestTri(contactPos, 4.0, dispIdx, normal) >= 0.0)
-	{
-		return normal[2];
-	}
-	// contactPos is the feet centre, which hangs off the surface on an edgebug.
-	// Only the hull bottom's rim overlaps it, so take the rim sample closest to feet height.
-	float bestDiff = 4.0;
-	float bestNormalZ = rawNormalZ;
-	for (int dx = -1; dx <= 1; dx++)
-	{
-		for (int dy = -1; dy <= 1; dy++)
-		{
-			surfZ = BSP_DispHeightAt(contactPos[0] + dx * PX_WALL_HALF_WIDTH, contactPos[1] + dy * PX_WALL_HALF_WIDTH, _, normal);
-			float diff = FloatAbs(surfZ - contactPos[2]);
-			if (surfZ > BSPP_NO_HEIGHT && diff <= bestDiff)
-			{
-				bestDiff = diff;
-				bestNormalZ = normal[2];
-			}
-		}
-	}
-	return bestNormalZ;
-}
-
-// Gate logic ported from fkz-routecalc pixelsurf/bsp.sp.
-// Wall direction is unknown here, so every cardinal column around the hull is tried.
-// Returns 1 surfable, 0 dead seam, -1 unresolved.
-static int PxSeamVerdict(const float origin[3], float seamZ, float contactNormalZ)
-{
-	// plane.dist is only a world height on a truly axial plane.
-	// A tilted 0.999 contact (displacement) makes seamZ meaningless.
-	if (contactNormalZ < 0.9999)
-	{
-		return -1;
-	}
-
-	// The engine stops the player DIST_EPSILON short of the clipped plane.
-	// Also rules out texturebugs, which report the same plane from far below its top.
-	float heightAboveSeam = origin[2] - seamZ;
-	if (heightAboveSeam < -0.001 || heightAboveSeam > DIST_EPSILON + 0.001)
-	{
-		return 0;
-	}
-
-	// The seam finders match brushes whose XY footprint contains the probe,
-	// so probe just past the hull face to land inside the wall column.
-	bool anyDead = false;
-	float probe[3];
-	for (int d = 0; d < 4; d++)
-	{
-		probe = origin;
-		switch (d)
-		{
-			case 0: probe[0] += PX_WALL_HALF_WIDTH + 1.0;
-			case 1: probe[0] -= PX_WALL_HALF_WIDTH + 1.0;
-			case 2: probe[1] += PX_WALL_HALF_WIDTH + 1.0;
-			case 3: probe[1] -= PX_WALL_HALF_WIDTH + 1.0;
-		}
-		probe[2] = seamZ;
-
-		int verdict = PxSeamVerdictAt(probe, seamZ);
-		if (verdict == 1)
-		{
-			return 1;
-		}
-		if (verdict == 0)
-		{
-			anyDead = true;
-		}
-	}
-	return anyDead ? 0 : -1;
-}
-
-// One wall column. Rejects need a confirmed-bad signal, anything unclear is -1.
-static int PxSeamVerdictAt(const float samplePos[3], float seamZ)
-{
-	// CSGO box-optimized walls live in the cboxbrush table, invisible to the cbrush finder below. Both boxes are player-solid.
-	int lowerBox, upperBox;
-	if (BSP_FindBoxBrushPairAtSeam(samplePos, seamZ, lowerBox, upperBox))
-	{
-		int lowerContents = BSP_BoxBrushContents(lowerBox);
-		int upperContents = BSP_BoxBrushContents(upperBox);
-		// The lower box's top only wins the fraction-0 stalemate if tested first.
-		// Clip pairs surf regardless of order.
-		int clipMask = BSPP_CONTENTS_PLAYERCLIP | BSPP_CONTENTS_MONSTERCLIP;
-		if ((lowerContents & clipMask) == 0 && (upperContents & clipMask) == 0
-			&& !BoxPairOrderOK(samplePos, seamZ, lowerBox, upperBox))
-		{
-			return 0;
-		}
-		return 1;
-	}
-
-	// Only true when both brushes share the seam leaf and the lower is listed first.
-	int lower, upper, leaf, lowerPos, upperPos;
-	if (BSP_LeafBrushPairAtSeam(samplePos, seamZ, lower, upper, leaf, lowerPos, upperPos))
-	{
-		if ((BSP_BrushContents(lower) & BSPP_MASK_PLAYERSOLID) == 0)
-		{
-			return 0;
-		}
-		return 1;
-	}
-
-	// Gate failed, but it fills every out-param anyway, so reject on the confirmed-bad signals.
-	// Unresolved cases stay -1: brush-entity walls, leaf-boundary flush pairs, displacements.
-	if (lower >= 0 && upper >= 0)
-	{
-		if ((BSP_BrushContents(lower) & BSPP_MASK_PLAYERSOLID) == 0)
-		{
-			return 0;
-		}
-		if (leaf >= 0 && lowerPos >= 0 && upperPos >= 0 && lowerPos >= upperPos)
-		{
-			return 0;
-		}
-	}
-	return -1;
-}
-
-// Visit order is the leaf brush LIST position.
-// The box-TABLE index is a vbsp slot, comparing those false-rejects real surfs.
-// A box-optimized cbrush has rawNumSides 0xFFFF and firstSide repurposed as its box index.
-// Only a confirmed out-of-order pair returns false.
-static bool BoxPairOrderOK(const float samplePos[3], float seamZ, int lowerBox, int upperBox)
-{
-	float leafSample[3];
-	leafSample = samplePos;
-	leafSample[2] = seamZ - 0.5;
-	int leaf = BSP_LeafAtPoint(leafSample);
-	if (leaf < 0)
-	{
-		return true;
-	}
-
-	int brushes[128];
-	int count = BSP_LeafBrushes(leaf, brushes, sizeof(brushes));
-	if (count > sizeof(brushes))
-	{
-		count = sizeof(brushes);
-	}
-	int lowerPos = -1;
-	int upperPos = -1;
-	for (int i = 0; i < count; i++)
-	{
-		int rawNumSides, rawFirstSide, rawContents;
-		BSP_BrushRaw(brushes[i], rawNumSides, rawFirstSide, rawContents);
-		if (rawNumSides != 0xFFFF)
-		{
-			continue;
-		}
-		if (rawFirstSide == lowerBox && lowerPos < 0)
-		{
-			lowerPos = i;
-		}
-		if (rawFirstSide == upperBox && upperPos < 0)
-		{
-			upperPos = i;
-		}
-	}
-	return !(lowerPos >= 0 && upperPos >= 0 && lowerPos > upperPos);
-}
-
-// Falling past a box brush's bottom edge while hugging its wall makes the engine report the brush's topside,
-// because cmodel.cpp picks the checked z side from travel direction rather than the side actually crossed.
-// The box is looked up in the box table, not by an open underside: the bottom edge of a box with a flush one under it bugs too.
-// Its column holds a probe 1u into the wall beside the hull, on one of the cardinal axes; the Ineq 10 window is on that axis.
-static bool CheckTexturebug(int client, const float origin[3], float seamZ)
-{
-	float velZ = gF_Velocity[client][2];
-	if (velZ >= 0.0)
-	{
-		return false;
-	}
-	// A real hit on an upward plane starts above it, only the misreport comes from below.
-	if (origin[2] > seamZ - 0.001)
-	{
-		return false;
-	}
-	// gB_Ducking predates this tick's Duck, m_vecMaxs lags until PostThink.
-	float hullHeight = GetEntProp(client, Prop_Send, "m_bDucked") ? HULL_DUCK : HULL_STAND;
-
-	int n = BSP_BoxBrushCount();
-	for (int i = 0; i < n; i++)
-	{
-		float mn[3], mx[3];
-		// The misreported plane must be this box's own top, else the contact came from elsewhere.
-		if (!BSP_BoxBrushBounds(i, mn, mx) || FloatAbs(mx[2] - seamZ) > 0.1)
-		{
-			continue;
-		}
-		for (int d = 0; d < 4; d++)
-		{
-			int axis = d / 2, other = 1 - axis;
-			float sign = (d & 1) ? -1.0 : 1.0;
-			float probe = origin[axis] + sign * (PX_WALL_HALF_WIDTH + 1.0);
-			// Beside the hull: a box over it is above the head.
-			float face = sign > 0.0 ? mn[axis] : mx[axis];
-			if (probe < mn[axis] - 0.1 || probe > mx[axis] + 0.1 || origin[other] < mn[other] - 0.1 || origin[other] > mx[other] + 0.1
-				|| sign * (face - origin[axis]) < PX_WALL_HALF_WIDTH - 0.1)
-			{
-				continue;
-			}
-			float vPerp = FloatAbs(gF_Velocity[client][axis]);
-			float maxVPerp = -velZ * DIST_EPSILON / (mx[2] - mn[2] + hullHeight);
-			if (vPerp >= maxVPerp || !(BSP_BoxBrushContents(i) & BSPP_MASK_PLAYERSOLID))
-			{
-				continue;
-			}
-			if (gI_LastTexturebugCmdnum[client] != gI_Cmdnum[client])
-			{
-				gI_LastTexturebugCmdnum[client] = gI_Cmdnum[client];
-				Call_OnPlayerTexturebug(client, gF_Origin[client], gF_Velocity[client]);
-			}
-			return true;
-		}
-	}
-	return false;
+	return sv_walkable_normal == null ? 0.7 : sv_walkable_normal.FloatValue;
 }
 
 static float GetStandableNormalZ()

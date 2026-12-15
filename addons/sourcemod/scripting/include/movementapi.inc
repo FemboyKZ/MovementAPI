@@ -37,21 +37,26 @@
 	speed due to no stamina loss.
 
 	Edgebug
-	When the player hits the very edge of a block and slides off it within the same tick,
-	before the ground check runs. The flat contact zeroes their vertical velocity, but
-	they start and end the tick airborne, keeping horizontal speed and taking no fall
-	damage.
+	When the player falls onto the very edge of a block and slides off it within the same
+	tick, before the ground check runs. The floor contact clips their vertical velocity
+	(all of it on a flat floor, most of it on a slope), but they start and end the tick
+	airborne, keeping horizontal speed and taking no fall damage.
 
 	Pixelsurf
 	When the player stays suspended on the seam between two flush wall brushes. The engine
-	keeps clipping them against the invisible top plane of the lower brush each tick,
-	letting them hang on the wall and slide along it with no floor beneath. Requires being
-	within 0.03125 units above the seam while pressed against the wall.
+	keeps clipping them against the top plane of the lower brush each tick, letting them
+	hang on the wall and slide along it with no floor beneath. Requires being within
+	0.03125 units above the seam while pressed against the wall.
 
 	Texturebug
-	When the player falls past the open underside of an overhanging brush while hugging
-	its wall. The engine briefly clips them against the brush's top plane instead of the
-	side they actually crossed, zeroing vertical velocity mid-air for that tick.
+	When the player falls past the bottom edge of a box brush while hugging its side.
+	The engine clips them against the brush's top plane instead of the side they
+	actually crossed, zeroing vertical velocity mid-air for that tick.
+
+	Headbounce
+	When the player rises into the seam between two flush wall brushes while pressed
+	against the wall. The engine clips them against the bottom plane of the upper brush,
+	stopping their rise for that tick as if under a ceiling. A plain head hit doesn't count.
 
 	Distbug
 	Landing behavior varies depending on whether the player lands close to the edge of a 
@@ -127,13 +132,7 @@ forward void Movement_OnPlayerJump(int client, bool jumpbug);
 
 /**
  * Called when a player edgebugs. Not called for bots.
- * Fires at most once per tick.
- * A pixelsurf or texturebug matches the same signature,
- * so a tick detected as either raises its own forward instead and this one stays silent.
- * Only flat contact counts, meaning a plane normal z of at least 0.999,
- * so a plain slope landing does not qualify.
- * With bsppeek, displacement contacts use the collision mesh's true tri normal,
- * since hull traces report coarse normals at disp seams.
+ * Pixelsurfs and texturebugs call their own forward instead.
  * Setting velocity when this is called may not be effective.
  *
  * @param client		Client index.
@@ -143,11 +142,7 @@ forward void Movement_OnPlayerJump(int client, bool jumpbug);
 forward void Movement_OnPlayerEdgebug(int client, float origin[3], float velocity[3]);
 
 /**
- * Called when a player pixelsurfs. Not called for bots.
- * Fires at most once per tick, and once per tick the player stays suspended on the surf.
- * Takes priority over Movement_OnPlayerEdgebug, which is suppressed for that tick.
- * With the bsppeek extension the seam is verified against the map's brush tables.
- * Falls back to ray probing when the extension is absent or the tables cannot resolve the seam.
+ * Called when a player pixelsurfs, every tick they stay on the seam. Not called for bots.
  * Setting velocity when this is called may not be effective.
  *
  * @param client		Client index.
@@ -158,8 +153,6 @@ forward void Movement_OnPlayerPixelsurf(int client, float origin[3], float veloc
 
 /**
  * Called when a player texturebugs. Not called for bots.
- * Fires at most once per tick and suppresses Movement_OnPlayerEdgebug for that tick.
- * Requires the bsppeek extension. Without it such ticks are reported as edgebugs.
  * Setting velocity when this is called may not be effective.
  *
  * @param client		Client index.
@@ -167,6 +160,16 @@ forward void Movement_OnPlayerPixelsurf(int client, float origin[3], float veloc
  * @param velocity		Player velocity before texturebug.
  */
 forward void Movement_OnPlayerTexturebug(int client, float origin[3], float velocity[3]);
+
+/**
+ * Called when a player headbounces. Not called for bots.
+ * Setting velocity when this is called may not be effective.
+ *
+ * @param client		Client index.
+ * @param origin		Player origin before headbounce.
+ * @param velocity		Player velocity before headbounce.
+ */
+forward void Movement_OnPlayerHeadbounce(int client, float origin[3], float velocity[3]);
 
 /**
  * Called before PlayerMove movement function is called.

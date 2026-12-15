@@ -5,7 +5,6 @@
 
 #include <movement>
 
-#include <bsppeek>
 
 #pragma newdecls required
 #pragma semicolon 1
@@ -17,7 +16,7 @@ public Plugin myinfo =
 	name = "MovementAPI", 
 	author = "DanZay, FKZ Fork", 
 	description = "Provides API focused on player movement", 
-	version = "2.5.4-FKZ",
+	version = "2.5.5-FKZ",
 	url = "https://github.com/FemboyKZ/MovementAPI"
 };
 
@@ -82,32 +81,6 @@ void HookEvents()
 {
 	PrepSDKCalls();
 	HookGameMovementFunctions();
-}
-
-public void OnAllPluginsLoaded()
-{
-	UpdateBSPPeekStatus();
-}
-
-public void OnMapStart()
-{
-	UpdateBSPPeekStatus();
-}
-
-public void OnLibraryAdded(const char[] name)
-{
-	if (StrEqual(name, "bsppeek"))
-	{
-		UpdateBSPPeekStatus();
-	}
-}
-
-public void OnLibraryRemoved(const char[] name)
-{
-	if (StrEqual(name, "bsppeek"))
-	{
-		gB_BSPPeekReady = false;
-	}
 }
 
 public void OnClientPutInServer(int client)
@@ -224,10 +197,6 @@ static void ResetClientData(int client)
 	gB_OldWalkMoved[client] = false;
 
 	gI_CollisionCount[client] = 0;
-	gI_PendingEdgebugCmdnum[client] = 0;
-	gI_LastEdgebugCmdnum[client] = 0;
-	gI_LastPixelsurfCmdnum[client] = 0;
-	gI_LastTexturebugCmdnum[client] = 0;
 }
 
 static void UpdateTurning(int client, const float oldEyeAngles[3], const float eyeAngles[3])

@@ -7,6 +7,7 @@ static Handle H_OnPlayerJump;
 static Handle H_OnPlayerEdgebug;
 static Handle H_OnPlayerPixelsurf;
 static Handle H_OnPlayerTexturebug;
+static Handle H_OnPlayerHeadbounce;
 
 static Handle H_OnPlayerMovePre;
 static Handle H_OnPlayerMovePost;
@@ -38,6 +39,7 @@ void CreateGlobalForwards()
 	H_OnPlayerEdgebug = CreateGlobalForward("Movement_OnPlayerEdgebug", ET_Ignore, Param_Cell, Param_Array, Param_Array);
 	H_OnPlayerPixelsurf = CreateGlobalForward("Movement_OnPlayerPixelsurf", ET_Ignore, Param_Cell, Param_Array, Param_Array);
 	H_OnPlayerTexturebug = CreateGlobalForward("Movement_OnPlayerTexturebug", ET_Ignore, Param_Cell, Param_Array, Param_Array);
+	H_OnPlayerHeadbounce = CreateGlobalForward("Movement_OnPlayerHeadbounce", ET_Ignore, Param_Cell, Param_Array, Param_Array);
 
 	H_OnPlayerMovePre = CreateGlobalForward("Movement_OnPlayerMovePre", ET_Event, Param_Cell, Param_Array, Param_Array);
 	H_OnPlayerMovePost = CreateGlobalForward("Movement_OnPlayerMovePost", ET_Event, Param_Cell, Param_Array, Param_Array);
@@ -143,6 +145,15 @@ void Call_OnPlayerPixelsurf(int client, float origin[3], float velocity[3])
 void Call_OnPlayerTexturebug(int client, float origin[3], float velocity[3])
 {
 	Call_StartForward(H_OnPlayerTexturebug);
+	Call_PushCell(client);
+	Call_PushArray(origin, 3);
+	Call_PushArray(velocity, 3);
+	Call_Finish();
+}
+
+void Call_OnPlayerHeadbounce(int client, float origin[3], float velocity[3])
+{
+	Call_StartForward(H_OnPlayerHeadbounce);
 	Call_PushCell(client);
 	Call_PushArray(origin, 3);
 	Call_PushArray(velocity, 3);
