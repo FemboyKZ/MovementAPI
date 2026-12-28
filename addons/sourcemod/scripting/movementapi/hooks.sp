@@ -31,6 +31,9 @@ static bool gB_AirAcceleratedThisTick[MAXPLAYERS + 1];
 #define TRACE_DIST       36
 #define TRACE_FRACTION   44
 #define TRACE_ALLSOLID   54
+#define TRACE_ENT        76
+
+#define SOLID_BSP        1
 
 static bool gB_InTryPlayerMove[MAXPLAYERS + 1];
 static bool gB_SeededFirstTrace[MAXPLAYERS + 1];
@@ -39,14 +42,12 @@ static float gF_TraceDist[MAXPLAYERS + 1][MAX_BUMPS];
 static float gF_TraceFraction[MAXPLAYERS + 1][MAX_BUMPS];
 
 static int gI_PendingClip[MAXPLAYERS + 1];
-static int gI_PendingClipCmdnum[MAXPLAYERS + 1];
 static float gF_PendingClipOrigin[MAXPLAYERS + 1][3];
 static float gF_PendingClipVelocity[MAXPLAYERS + 1][3];
 
 float gF_Origin[MAXPLAYERS + 1][3];
 float gF_Velocity[MAXPLAYERS + 1][3];
 
-bool gB_ProcessingLadderMove[MAXPLAYERS + 1];
 float gF_PreLadderMoveVelocity[MAXPLAYERS + 1][3];
 bool gB_TakeoffFromLadder[MAXPLAYERS + 1];
 float gF_TakeoffLadderNormal[MAXPLAYERS + 1][3];
@@ -57,7 +58,6 @@ bool gB_ProcessingDuck[MAXPLAYERS + 1];
 bool gB_Ducking[MAXPLAYERS + 1];
 bool gB_PrevOnGround[MAXPLAYERS + 1];
 bool gB_Duckbugged[MAXPLAYERS + 1];
-float gF_PostDuckOrigin[MAXPLAYERS + 1][3];
 
 bool gB_Jumpbugged[MAXPLAYERS + 1];
 
@@ -94,12 +94,12 @@ void HookGameMovementFunctions()
 	}
 }
 
-Action UpdateMoveData(Address pThis, int client, Function func)
+static Action UpdateMoveData(Address pThis, int client, Handle fwd)
 {
 	GameMove_GetOrigin(pThis, gF_Origin[client]);
 	GameMove_GetVelocity(pThis, gF_Velocity[client]);
 	Action result;
-	Call_StartFunction(INVALID_HANDLE, func);
+	Call_StartForward(fwd);
 	Call_PushCell(client);
 	Call_PushArrayEx(gF_Origin[client], 3, SM_PARAM_COPYBACK);
 	Call_PushArrayEx(gF_Velocity[client], 3, SM_PARAM_COPYBACK);
@@ -109,7 +109,21 @@ Action UpdateMoveData(Address pThis, int client, Function func)
 		GameMove_SetOrigin(pThis, gF_Origin[client]);
 		GameMove_SetVelocity(pThis, gF_Velocity[client]);
 	}
+	// Drops edits the engine doesn't get: returned with Plugin_Continue, or NaN.
+	GameMove_GetOrigin(pThis, gF_Origin[client]);
+	GameMove_GetVelocity(pThis, gF_Velocity[client]);
 	return result;
+}
+
+// PlayerMove and CheckJumpButton can clear the ground entity without a hooked function in between.
+static void CheckGroundCleared(Address pThis, int client)
+{
+	if (gB_OldOnGround[client] && !Movement_GetOnGround(client))
+	{
+		float velocity[3];
+		GameMove_GetVelocity(pThis, velocity);
+		LeaveGround(client, gF_OldOrigin[client], velocity);
+	}
 }
 
 public MRESReturn DHooks_OnDuck_Pre(Address pThis)
@@ -119,18 +133,13 @@ public MRESReturn DHooks_OnDuck_Pre(Address pThis)
 	{
 		return MRES_Ignored;
 	}
-	Action result = UpdateMoveData(pThis, client, Call_OnDuckPre);
+	// PlayerMove does it to a player rising faster than 250 u/s, just before Duck.
+	CheckGroundCleared(pThis, client);
+	UpdateMoveData(pThis, client, H_OnDuckPre);
 	
 	gB_ProcessingDuck[client] = true;
 
-	if (result != Plugin_Continue)
-	{
-		return MRES_Handled;
-	}
-	else
-	{
-		return MRES_Ignored;
-	}
+	return MRES_Ignored;
 }
 
 public MRESReturn DHooks_OnDuck_Post(Address pThis)
@@ -151,17 +160,9 @@ public MRESReturn DHooks_OnDuck_Post(Address pThis)
 		Call_OnStopDucking(client);
 	}
 	gB_ProcessingDuck[client] = false;
-	GameMove_GetOrigin(pThis, gF_PostDuckOrigin[client]);
 
-	Action result = UpdateMoveData(pThis, client, Call_OnDuckPost);
-	if (result != Plugin_Continue)
-	{
-		return MRES_Handled;
-	}
-	else
-	{
-		return MRES_Ignored;
-	}
+	UpdateMoveData(pThis, client, H_OnDuckPost);
+	return MRES_Ignored;
 }
 
 public MRESReturn DHooks_OnLadderMove_Pre(Address pThis)
@@ -171,19 +172,11 @@ public MRESReturn DHooks_OnLadderMove_Pre(Address pThis)
 	{
 		return MRES_Ignored;
 	}
-	Action result = UpdateMoveData(pThis, client, Call_OnLadderMovePre);
+	UpdateMoveData(pThis, client, H_OnLadderMovePre);
 
-	gB_ProcessingLadderMove[client] = true;
 	GameMove_GetVelocity(pThis, gF_PreLadderMoveVelocity[client]);
 
-	if (result != Plugin_Continue)
-	{
-		return MRES_Handled;
-	}
-	else
-	{
-		return MRES_Ignored;
-	}
+	return MRES_Ignored;
 }
 
 public MRESReturn DHooks_OnLadderMove_Post(Address pThis, DHookReturn hReturn)
@@ -198,7 +191,6 @@ public MRESReturn DHooks_OnLadderMove_Post(Address pThis, DHookReturn hReturn)
 	
 	GameMove_GetOrigin(pThis, gF_PostLadderMoveOrigin[client]);
 	GameMove_GetVelocity(pThis, gF_PostLadderMoveVelocity[client]);
-	gB_ProcessingLadderMove[client] = false;
 	bool returnValue = DHookGetReturn(hReturn);
 	// If this returns false, and the movetype was originally MOVETYPE_LADDER, that means the player will change movetype and takeoff (LAJ)
 	// If this returns true, the movetype can still change in FullLadderMove by jumping (LAH)
@@ -213,9 +205,9 @@ public MRESReturn DHooks_OnLadderMove_Post(Address pThis, DHookReturn hReturn)
 		gB_HitPerf[client] = false;
 		// Engine refreshes m_vecLadderNormal every laddering tick before any dismount branch.
 		GetEntPropVector(client, Prop_Send, "m_vecLadderNormal", gF_TakeoffLadderNormal[client]);
-		Call_OnChangeMovetype(client, MOVETYPE_LADDER, MOVETYPE_WALK);
+		Call_OnChangeMovetype(client, MOVETYPE_WALK);
 	}
-	else if (returnValue && gMT_OldMovetype[client] != MOVETYPE_LADDER)
+	else if (returnValue && gMT_ReportedMovetype[client] != MOVETYPE_LADDER)
 	{
 		if (Movement_GetMovetype(client) == MOVETYPE_LADDER)
 		{
@@ -225,10 +217,10 @@ public MRESReturn DHooks_OnLadderMove_Post(Address pThis, DHookReturn hReturn)
 			gF_LandingVelocity[client] = gF_PreLadderMoveVelocity[client];
 			gI_LandingCmdNum[client] = gI_Cmdnum[client];
 			gI_LandingTick[client] = gI_TickCount[client];
-			Call_OnChangeMovetype(client, MOVETYPE_WALK, MOVETYPE_LADDER);
+			Call_OnChangeMovetype(client, MOVETYPE_LADDER);
 		}
 	}
-	else if (returnValue && gMT_OldMovetype[client] == MOVETYPE_LADDER
+	else if (returnValue && gMT_ReportedMovetype[client] == MOVETYPE_LADDER
 		&& Movement_GetMovetype(client) == MOVETYPE_WALK)
 	{
 		// Jumping away from the ladder. The movetype switch is the engine's own verdict,
@@ -242,17 +234,10 @@ public MRESReturn DHooks_OnLadderMove_Post(Address pThis, DHookReturn hReturn)
 		gB_HitPerf[client] = false;
 		gB_TakeoffFromLadder[client] = true;
 		GetEntPropVector(client, Prop_Send, "m_vecLadderNormal", gF_TakeoffLadderNormal[client]);
-		Call_OnChangeMovetype(client, MOVETYPE_LADDER, MOVETYPE_WALK);
+		Call_OnChangeMovetype(client, MOVETYPE_WALK);
 	}
-	Action result = UpdateMoveData(pThis, client, Call_OnLadderMovePost);
-	if (result != Plugin_Continue)
-	{
-		return MRES_Handled;
-	}
-	else
-	{
-		return MRES_Ignored;
-	}
+	UpdateMoveData(pThis, client, H_OnLadderMovePost);
+	return MRES_Ignored;
 }
 
 public MRESReturn DHooks_OnFullLadderMove_Pre(Address pThis)
@@ -262,16 +247,9 @@ public MRESReturn DHooks_OnFullLadderMove_Pre(Address pThis)
 	{
 		return MRES_Ignored;
 	}
-	Action result = UpdateMoveData(pThis, client, Call_OnFullLadderMovePre);
+	UpdateMoveData(pThis, client, H_OnFullLadderMovePre);
 
-	if (result != Plugin_Continue)
-	{
-		return MRES_Handled;
-	}
-	else
-	{
-		return MRES_Ignored;
-	}
+	return MRES_Ignored;
 }
 
 public MRESReturn DHooks_OnJump_Pre(Address pThis, DHookParam hParams)
@@ -290,7 +268,8 @@ public MRESReturn DHooks_OnJump_Pre(Address pThis, DHookParam hParams)
 
 	// HitPerf must be modified here so plugins can know if player hits a perf or not.
 	// Not a perf if last movetype was ladder, because jumping works differently on ladders.
-	if (gMT_OldMovetype[client] != MOVETYPE_LADDER) 
+	// Paused and noclipping players don't walk either, so only the walk movetype counts.
+	if (gMT_OldMovetype[client] == MOVETYPE_WALK)
 	{
 		// If you walked on the last tick then clearly it's not going to be a perf.
 		// Can't perf if you don't jump.
@@ -301,16 +280,9 @@ public MRESReturn DHooks_OnJump_Pre(Address pThis, DHookParam hParams)
 		gB_HitPerf[client] = false;
 	}
 
-	Action result = UpdateMoveData(pThis, client, Call_OnJumpPre);
+	UpdateMoveData(pThis, client, H_OnJumpPre);
 
-	if (result != Plugin_Continue)
-	{
-		return MRES_Handled;
-	}
-	else
-	{
-		return MRES_Ignored;
-	}
+	return MRES_Ignored;
 }
 
 public MRESReturn DHooks_OnJump_Post(Address pThis, DHookParam hParams)
@@ -336,15 +308,8 @@ public MRESReturn DHooks_OnJump_Post(Address pThis, DHookParam hParams)
 	// OnJump will only be called if the client previously touched some sort of ground, so Call_OnStopTouchGround should always be called.
 	Call_OnStopTouchGround(client, true, gB_TakeoffFromLadder[client], gB_Jumpbugged[client]);
 
-	Action result = UpdateMoveData(pThis, client, Call_OnJumpPost);
-	if (result != Plugin_Continue)
-	{
-		return MRES_Handled;
-	}
-	else
-	{
-		return MRES_Ignored;
-	}
+	UpdateMoveData(pThis, client, H_OnJumpPost);
+	return MRES_Ignored;
 }
 
 public MRESReturn DHooks_OnFullLadderMove_Post(Address pThis)
@@ -355,15 +320,8 @@ public MRESReturn DHooks_OnFullLadderMove_Post(Address pThis)
 		return MRES_Ignored;
 	}
 
-	Action result = UpdateMoveData(pThis, client, Call_OnFullLadderMovePost);
-	if (result != Plugin_Continue)
-	{
-		return MRES_Handled;
-	}
-	else
-	{
-		return MRES_Ignored;
-	}
+	UpdateMoveData(pThis, client, H_OnFullLadderMovePost);
+	return MRES_Ignored;
 }
 // We hook AirAccelerate because TryPlayerMove in AirMove can change velocity
 // AirAccelerate velocity is required for nobug landing origin.
@@ -374,16 +332,9 @@ public MRESReturn DHooks_OnAirAccelerate_Pre(Address pThis, DHookParam hParams)
 	{
 		return MRES_Ignored;
 	}
-	Action result = UpdateMoveData(pThis, client, Call_OnAirAcceleratePre);
+	UpdateMoveData(pThis, client, H_OnAirAcceleratePre);
 
-	if (result != Plugin_Continue)
-	{
-		return MRES_Handled;
-	}
-	else
-	{
-		return MRES_Ignored;
-	}
+	return MRES_Ignored;
 }
 
 public MRESReturn DHooks_OnAirAccelerate_Post(Address pThis, DHookParam hParams)
@@ -398,15 +349,8 @@ public MRESReturn DHooks_OnAirAccelerate_Post(Address pThis, DHookParam hParams)
 	GameMove_GetVelocity(pThis, gF_PostAAVelocity[client]);
 	gB_AirAcceleratedThisTick[client] = true;
 
-	Action result = UpdateMoveData(pThis, client, Call_OnAirAcceleratePost);
-	if (result != Plugin_Continue)
-	{
-		return MRES_Handled;
-	}
-	else
-	{
-		return MRES_Ignored;
-	}
+	UpdateMoveData(pThis, client, H_OnAirAcceleratePost);
+	return MRES_Ignored;
 }
 
 // WalkMove is called too early to detect if the player is still on ground or not.
@@ -417,16 +361,9 @@ public MRESReturn DHooks_OnWalkMove_Pre(Address pThis)
 	{
 		return MRES_Ignored;
 	}
-	Action result = UpdateMoveData(pThis, client, Call_OnWalkMovePre);
+	UpdateMoveData(pThis, client, H_OnWalkMovePre);
 
-	if (result != Plugin_Continue)
-	{
-		return MRES_Handled;
-	}
-	else
-	{
-		return MRES_Ignored;
-	}
+	return MRES_Ignored;
 }
 
 public MRESReturn DHooks_OnWalkMove_Post(Address pThis)
@@ -440,15 +377,8 @@ public MRESReturn DHooks_OnWalkMove_Post(Address pThis)
 	GameMove_GetVelocity(pThis, gF_PostWalkMoveVelocity[client]);
 	gB_WalkMoved[client] = true;
 
-	Action result = UpdateMoveData(pThis, client, Call_OnWalkMovePost);	
-	if (result != Plugin_Continue)
-	{
-		return MRES_Handled;
-	}
-	else
-	{
-		return MRES_Ignored;
-	}
+	UpdateMoveData(pThis, client, H_OnWalkMovePost);
+	return MRES_Ignored;
 }
 
 public MRESReturn DHooks_OnPlayerMove_Pre(Address pThis)
@@ -459,6 +389,8 @@ public MRESReturn DHooks_OnPlayerMove_Pre(Address pThis)
 		return MRES_Ignored;
 	}
 	
+	// Duck's post hook skips a player who died or got noclip inside Duck.
+	gB_ProcessingDuck[client] = false;
 	gB_Duckbugged[client] = false;
 	gB_WalkMoved[client] = false;
 	gB_Jumpbugged[client] = false;
@@ -469,16 +401,11 @@ public MRESReturn DHooks_OnPlayerMove_Pre(Address pThis)
 	gI_CollisionCount[client] = 0;
 	gI_PendingClip[client] = CLIP_NONE;
 
-	Action result = UpdateMoveData(pThis, client, Call_OnPlayerMovePre);
+	UpdateMoveData(pThis, client, H_OnPlayerMovePre);
+	// Read here and not after the last usercmd, the player can be teleported in between.
+	GameMove_GetOrigin(pThis, gF_OldOrigin[client]);
 
-	if (result != Plugin_Continue)
-	{
-		return MRES_Handled;
-	}
-	else
-	{
-		return MRES_Ignored;
-	}
+	return MRES_Ignored;
 }
 
 public MRESReturn DHooks_OnPlayerMove_Post(Address pThis)
@@ -488,16 +415,8 @@ public MRESReturn DHooks_OnPlayerMove_Post(Address pThis)
 	{
 		return MRES_Ignored;
 	}
-	Action result = UpdateMoveData(pThis, client, Call_OnPlayerMovePost);
-	gB_TryPlayerMoveThisTick[client] = false;
-	if (result != Plugin_Continue)
-	{
-		return MRES_Handled;
-	}
-	else
-	{
-		return MRES_Ignored;
-	}
+	UpdateMoveData(pThis, client, H_OnPlayerMovePost);
+	return MRES_Ignored;
 }
 
 public MRESReturn DHooks_OnCategorizePosition_Pre(Address pThis)
@@ -507,18 +426,16 @@ public MRESReturn DHooks_OnCategorizePosition_Pre(Address pThis)
 	{
 		return MRES_Ignored;
 	}
-	Action result = UpdateMoveData(pThis, client, Call_OnCategorizePositionPre);
+	// A jump in waist-deep water swims up without calling OnJump. On dry land a bot's jump gets here before OnJump.
+	if (GetEntProp(client, Prop_Data, "m_nWaterLevel") >= WL_WAIST)
+	{
+		CheckGroundCleared(pThis, client);
+	}
+	UpdateMoveData(pThis, client, H_OnCategorizePositionPre);
 
 	gB_PrevOnGround[client] = Movement_GetOnGround(client);
 
-	if (result != Plugin_Continue)
-	{
-		return MRES_Handled;
-	}
-	else
-	{
-		return MRES_Ignored;
-	}
+	return MRES_Ignored;
 }
 
 public MRESReturn DHooks_OnCategorizePosition_Post(Address pThis)
@@ -533,7 +450,9 @@ public MRESReturn DHooks_OnCategorizePosition_Post(Address pThis)
 	// Only a tick that ends in the air counts.
 	if (gI_PendingClip[client] != CLIP_NONE)
 	{
-		if (!ground && gI_PendingClipCmdnum[client] == gI_Cmdnum[client])
+		// Running up a slope bounces off it too fast to be grounded, that isn't an edgebug.
+		bool bounced = gI_PendingClip[client] == CLIP_EDGEBUG && gF_Velocity[client][2] > NON_JUMP_VELOCITY;
+		if (!ground && !bounced)
 		{
 			switch (gI_PendingClip[client])
 			{
@@ -593,15 +512,8 @@ public MRESReturn DHooks_OnCategorizePosition_Post(Address pThis)
 		}
 	}
 
-	Action result = UpdateMoveData(pThis, client, Call_OnCategorizePositionPost);
-	if (result != Plugin_Continue)
-	{
-		return MRES_Handled;
-	}
-	else
-	{
-		return MRES_Ignored;
-	}
+	UpdateMoveData(pThis, client, H_OnCategorizePositionPost);
+	return MRES_Ignored;
 }
 
 public MRESReturn DHooks_OnTryPlayerMove_Pre(Address pThis, DHookReturn hReturn, DHookParam hParams)
@@ -611,7 +523,7 @@ public MRESReturn DHooks_OnTryPlayerMove_Pre(Address pThis, DHookReturn hReturn,
 	{
 		return MRES_Ignored;
 	}
-	Action result = UpdateMoveData(pThis, client, Call_OnTryPlayerMovePre);
+	Action result = UpdateMoveData(pThis, client, H_OnTryPlayerMovePre);
 
 	for (int i = 0; i < MAX_BUMPS; i++)
 	{
@@ -646,7 +558,7 @@ public MRESReturn DHooks_OnTryPlayerMove_Pre(Address pThis, DHookReturn hReturn,
 			DHookGetParamObjectPtrVarVector(hParams, 2, TRACE_STARTPOS, ObjectValueType_Vector, gF_TraceStartOrigin[client][0]);
 			DHookGetParamObjectPtrVarVector(hParams, 2, TRACE_ENDPOS, ObjectValueType_Vector, gF_TraceEndOrigin[client][0]);
 			DHookGetParamObjectPtrVarVector(hParams, 2, TRACE_NORMAL, ObjectValueType_Vector, gF_TraceNormal[client][0]);
-			gF_TraceDist[client][0] = DHookGetParamObjectPtrVar(hParams, 2, TRACE_DIST, ObjectValueType_Float);
+			gF_TraceDist[client][0] = GetTracePlaneDist(hParams, 2, gF_TraceNormal[client][0]);
 			gF_TraceFraction[client][0] = fraction;
 			gI_CollisionCount[client] = 1;
 			gB_SeededFirstTrace[client] = true;
@@ -654,19 +566,26 @@ public MRESReturn DHooks_OnTryPlayerMove_Pre(Address pThis, DHookReturn hReturn,
 		}
 	}
 
-	if (result != Plugin_Continue)
-	{
-		return MRES_Handled;
-	}
-	else
-	{
-		return MRES_Ignored;
-	}
+	return MRES_Ignored;
 }
 
 static bool VectorsNearEqual(const float a[3], const float b[3])
 {
 	return FloatAbs(a[0] - b[0]) < 0.001 && FloatAbs(a[1] - b[1]) < 0.001 && FloatAbs(a[2] - b[2]) < 0.001;
+}
+
+// The engine leaves plane.dist relative to the hit entity's origin for SOLID_BSP, and only for that.
+static float GetTracePlaneDist(DHookParam hParams, int param, const float normal[3])
+{
+	float dist = DHookGetParamObjectPtrVar(hParams, param, TRACE_DIST, ObjectValueType_Float);
+	int entity = DHookGetParamObjectPtrVar(hParams, param, TRACE_ENT, ObjectValueType_CBaseEntityPtr);
+	if (entity > 0 && GetEntProp(entity, Prop_Data, "m_nSolidType") == SOLID_BSP)
+	{
+		float origin[3];
+		GetEntPropVector(entity, Prop_Data, "m_vecAbsOrigin", origin);
+		dist += GetVectorDotProduct(origin, normal);
+	}
+	return dist;
 }
 
 // Records every blocking bump trace of the current TryPlayerMove call.
@@ -711,7 +630,7 @@ public MRESReturn DHooks_OnTracePlayerBBox_Post(Address pThis, DHookParam hParam
 	DHookGetParamObjectPtrVarVector(hParams, 5, TRACE_STARTPOS, ObjectValueType_Vector, gF_TraceStartOrigin[client][idx]);
 	DHookGetParamObjectPtrVarVector(hParams, 5, TRACE_ENDPOS, ObjectValueType_Vector, gF_TraceEndOrigin[client][idx]);
 	DHookGetParamObjectPtrVarVector(hParams, 5, TRACE_NORMAL, ObjectValueType_Vector, gF_TraceNormal[client][idx]);
-	gF_TraceDist[client][idx] = DHookGetParamObjectPtrVar(hParams, 5, TRACE_DIST, ObjectValueType_Float);
+	gF_TraceDist[client][idx] = GetTracePlaneDist(hParams, 5, gF_TraceNormal[client][idx]);
 	gF_TraceFraction[client][idx] = fraction;
 	if (idx == gI_CollisionCount[client])
 	{
@@ -739,7 +658,7 @@ public MRESReturn DHooks_OnTryPlayerMove_Post(Address pThis, DHookReturn hReturn
 	if ((GetEntityFlags(client) & FL_ONGROUND) == 0 && Movement_GetMovetype(client) == MOVETYPE_WALK)
 	{
 		int clip = ClassifyAirClip(client);
-		// WaterMove's clips are swimming, but a head bounce happens in water too (collisions 6.4, 6.5).
+		// WaterMove's clips are swimming, but a head bounce happens in water too.
 		if (clip != CLIP_HEADBOUNCE && GetEntProp(client, Prop_Data, "m_nWaterLevel") >= WL_WAIST)
 		{
 			clip = CLIP_NONE;
@@ -747,29 +666,21 @@ public MRESReturn DHooks_OnTryPlayerMove_Post(Address pThis, DHookReturn hReturn
 		if (clip != CLIP_NONE)
 		{
 			gI_PendingClip[client] = clip;
-			gI_PendingClipCmdnum[client] = gI_Cmdnum[client];
 			gF_PendingClipOrigin[client] = gF_Origin[client];
 			gF_PendingClipVelocity[client] = gF_Velocity[client];
 		}
 	}
 
-	Action result = UpdateMoveData(pThis, client, Call_OnTryPlayerMovePost);
-	if (result != Plugin_Continue)
-	{
-		return MRES_Handled;
-	}
-	else
-	{
-		return MRES_Ignored;
-	}
+	UpdateMoveData(pThis, client, H_OnTryPlayerMovePost);
+	return MRES_Ignored;
 }
 
 // Reads what the move's traces reported, so it needs no map data and agrees with the engine's own test order.
 // A floor (the engine's sv_walkable_normal) clipped in the air is one of:
-// - texturebug: the plane is above where its bump started, a box top misreported from below (collisions 7.1);
-// - pixelsurf: hit at fraction 0, then a wall at fraction 0, so the hull hovers beside the seam (collisions 4);
+// - texturebug: the plane is above where its bump started, a box top misreported from below.
+// - pixelsurf: hit at fraction 0, then a wall at fraction 0, so the hull hovers beside the seam.
 // - edgebug: any other, while falling.
-// A ceiling hit at fraction 0 while rising, then a wall at fraction 0, is a head bounce (collisions 6.5).
+// A ceiling hit at fraction 0 while rising, then a wall at fraction 0, is a head bounce.
 static int ClassifyAirClip(int client)
 {
 	float walkableZ = GetWalkableNormalZ();
@@ -948,7 +859,7 @@ static void NobugLandingOrigin(int client, float landingOrigin[3])
 	}
 	else
 	{
-		// NOTE: Use gF_OldVelocity and gF_OldOrigin if jump is potentially bugged.
+		// NOTE: Use the origin and velocity from before TryPlayerMove if jump is potentially bugged.
 		gF_LandingVelocity[client] = gF_PostAAVelocity[client];
 		velocity = gF_PostAAVelocity[client];
 		origin = gF_PostAAOrigin[client];

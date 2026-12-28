@@ -83,6 +83,7 @@
 
 /**
  * Called when a player's movetype changes.
+ * When a player leaves a ladder, the entity can still have its old movetype here.
  *
  * @param client		Client index.
  * @param oldMovetype	Player's old movetype.
@@ -563,7 +564,7 @@ native void Movement_GetProcessingVelocity(int client, float result[3]);
  * @param client     Client index.
  * @param origin	 Desired origin.
  */
-native void Movement_SetTakeoffOrigin(int client, float origin[3]);
+native void Movement_SetTakeoffOrigin(int client, const float origin[3]);
 
 /**
  * Set the player's takeoff velocity.
@@ -571,7 +572,7 @@ native void Movement_SetTakeoffOrigin(int client, float origin[3]);
  * @param client     Client index.
  * @param velocity	 Desired velocity.
  */
-native void Movement_SetTakeoffVelocity(int client, float velocity[3]);
+native void Movement_SetTakeoffVelocity(int client, const float velocity[3]);
 
 /**
  * Set the player's landing origin.
@@ -579,7 +580,7 @@ native void Movement_SetTakeoffVelocity(int client, float velocity[3]);
  * @param client     Client index.
  * @param origin	 Desired origin.
  */
-native void Movement_SetLandingOrigin(int client, float origin[3]);
+native void Movement_SetLandingOrigin(int client, const float origin[3]);
 
 /**
  * Set the player's landing velocity.
@@ -587,7 +588,7 @@ native void Movement_SetLandingOrigin(int client, float origin[3]);
  * @param client     Client index.
  * @param velocity	 Desired velocity.
  */
-native void Movement_SetLandingVelocity(int client, float velocity[3]);
+native void Movement_SetLandingVelocity(int client, const float velocity[3]);
 
 #define MOVEMENT_STATE_SIZE 64
 
@@ -614,14 +615,14 @@ native void Movement_GetState(int client, any[] state, int size = MOVEMENT_STATE
 native bool Movement_SetState(int client, const any[] state, int size = MOVEMENT_STATE_SIZE);
 
 /**
- * Largest number of collisions MovementAPI stores per tick.
+ * Largest number of collisions the natives below report, from the last TryPlayerMove call.
  * An index below the reported count is always safe to pass to the accessors below.
  */
 #define MOVEMENT_MAX_COLLISIONS 4
 
 /**
  * Get the player's number of collisions during movement processing.
- * This function should ideally be called after inside Movement_OnTryPlayerMovePost.
+ * This function should ideally be called inside Movement_OnTryPlayerMovePost.
  * Collisions are from the last TryPlayerMove call, in bump order.
  * Always 0 for bots, their TryPlayerMove calls are not tracked.
  *
@@ -632,7 +633,7 @@ native int Movement_GetCollisionCount(int client);
 
 /**
  * Get the start origin of a player's collision during movement processing.
- * This function should ideally be called after inside Movement_OnTryPlayerMovePost.
+ * This function should ideally be called inside Movement_OnTryPlayerMovePost.
  *
  * @param client     Client index.
  * @param num		 Collision number, must be less than Movement_GetCollisionCount's value.
@@ -643,7 +644,7 @@ native void Movement_GetCollisionStartOrigin(int client, int num, float result[3
 
 /**
  * Get the end origin of a player's collision during movement processing.
- * This function should ideally be called after inside Movement_OnTryPlayerMovePost.
+ * This function should ideally be called inside Movement_OnTryPlayerMovePost.
  *
  * @param client     Client index.
  * @param num		 Collision number, must be less than Movement_GetCollisionCount's value.
@@ -654,7 +655,7 @@ native void Movement_GetCollisionEndOrigin(int client, int num, float result[3])
 
 /**
  * Get the normal of a player's collision during movement processing.
- * This function should ideally be called after inside Movement_OnTryPlayerMovePost.
+ * This function should ideally be called inside Movement_OnTryPlayerMovePost.
  *
  * @param client     Client index.
  * @param num		 Collision number, must be less than Movement_GetCollisionCount's value.
@@ -691,12 +692,12 @@ methodmap MovementAPIPlayer < MovementPlayer {
 		Movement_GetTakeoffVelocity(this.ID, buffer);
 	}
 
-	public void SetTakeoffOrigin(float buffer[3])
+	public void SetTakeoffOrigin(const float buffer[3])
 	{
 		Movement_SetTakeoffOrigin(this.ID, buffer);
 	}
 	
-	public void SetTakeoffVelocity(float buffer[3])
+	public void SetTakeoffVelocity(const float buffer[3])
 	{
 		Movement_SetTakeoffVelocity(this.ID, buffer);
 	}
@@ -723,6 +724,10 @@ methodmap MovementAPIPlayer < MovementPlayer {
 		return Movement_GetTakeoffLadderNormal(this.ID, buffer);
 	}
 	
+	public void GetNobugLandingOrigin(float buffer[3]) {
+		Movement_GetNobugLandingOrigin(this.ID, buffer);
+	}
+	
 	public void GetLandingOrigin(float buffer[3]) {
 		Movement_GetLandingOrigin(this.ID, buffer);
 	}
@@ -731,12 +736,12 @@ methodmap MovementAPIPlayer < MovementPlayer {
 		Movement_GetLandingVelocity(this.ID, buffer);
 	}
 	
-	public void SetLandingOrigin(float buffer[3])
+	public void SetLandingOrigin(const float buffer[3])
 	{
 		Movement_SetLandingOrigin(this.ID, buffer);
 	}
 	
-	public void SetLandingVelocity(float buffer[3])
+	public void SetLandingVelocity(const float buffer[3])
 	{
 		Movement_SetLandingVelocity(this.ID, buffer);
 	}
@@ -756,6 +761,18 @@ methodmap MovementAPIPlayer < MovementPlayer {
 	property int LandingCmdNum {
 		public get() {
 			return Movement_GetLandingCmdNum(this.ID);
+		}
+	}
+	
+	property bool Duckbugged {
+		public get() {
+			return Movement_GetDuckbugged(this.ID);
+		}
+	}
+	
+	property bool Jumpbugged {
+		public get() {
+			return Movement_GetJumpbugged(this.ID);
 		}
 	}
 	
