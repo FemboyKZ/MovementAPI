@@ -1,7 +1,7 @@
 /*
 	MovementAPI Function Stock Library
 
-	Website: https://github.com/danzayau/MovementAPI
+	Website: https://github.com/FemboyKZ/MovementAPI
 */
 
 #if defined _movement_included_

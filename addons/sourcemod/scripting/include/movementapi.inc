@@ -274,6 +274,7 @@ forward Action Movement_OnJumpPre(int client, float origin[3], float velocity[3]
 /**
  * Called after the player jumps and after jumping stamina is applied and takeoff variables are already set here.
  * Modifying origin or velocity parameters will change player's origin and velocity accordingly.
+ * The takeoff origin and velocity follow such a change, also over ones set here with the Movement_SetTakeoff natives.
  *
  * @param client       Client index.
  * @param origin       Player origin.
@@ -400,9 +401,6 @@ native void Movement_GetTakeoffOrigin(int client, float result[3]);
 /**
  * Gets a player's velocity at the time of their last takeoff.
  *
- * If sv_enablebunnyhopping is 0, CS:GO may adjust the player's 
- * velocity after the takeoff velocity has already been measured.
- *
  * @param client		Client index.
  * @param result		Resultant vector.
  */
@@ -410,9 +408,6 @@ native void Movement_GetTakeoffVelocity(int client, float result[3]);
 
 /**
  * Gets a player's horizontal speed at the time of their last takeoff.
- *
- * If sv_enablebunnyhopping is 0, CS:GO may adjust the player's 
- * velocity after the takeoff velocity has already been measured.
  *
  * @param client		Client index.
  * @return				Player's last takeoff speed.

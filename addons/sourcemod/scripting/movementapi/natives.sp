@@ -153,51 +153,34 @@ public int Native_GetProcessingVelocity(Handle plugin, int numParams)
 
 public int Native_SetTakeoffOrigin(Handle plugin, int numParams)
 {
-	float array[3];
-	GetNativeArray(2, array, sizeof(array));
-	for (int i = 0; i < 3; i++)
-	{
-		gF_TakeoffOrigin[GetNativeCell(1)][i] = array[i];
-	}
+	GetNativeArray(2, gF_TakeoffOrigin[GetNativeCell(1)], 3);
 
 	return 0;
 }
 
 public int Native_SetTakeoffVelocity(Handle plugin, int numParams)
 {
-	float array[3];
-	GetNativeArray(2, array, sizeof(array));
-	for (int i = 0; i < 3; i++)
-	{
-		gF_TakeoffVelocity[GetNativeCell(1)][i] = array[i];
-	}
+	GetNativeArray(2, gF_TakeoffVelocity[GetNativeCell(1)], 3);
 
 	return 0;
 }
 
 public int Native_SetLandingOrigin(Handle plugin, int numParams)
 {
-	float array[3];
-	GetNativeArray(2, array, sizeof(array));
-	for (int i = 0; i < 3; i++)
-	{
-		gF_LandingOrigin[GetNativeCell(1)][i] = array[i];
-	}
+	GetNativeArray(2, gF_LandingOrigin[GetNativeCell(1)], 3);
 
 	return 0;
 }
 
 public int Native_SetLandingVelocity(Handle plugin, int numParams)
 {
-	float array[3];
-	GetNativeArray(2, array, sizeof(array));
-	for (int i = 0; i < 3; i++)
-	{
-		gF_LandingVelocity[GetNativeCell(1)][i] = array[i];
-	}
+	GetNativeArray(2, gF_LandingVelocity[GetNativeCell(1)], 3);
 
 	return 0;
 }
+
+// Cell 0 is the layout's version, a new field bumps it. States of another version are rejected.
+#define STATE_VERSION 1
 
 public int Native_GetState(Handle plugin, int numParams)
 {
@@ -206,7 +189,7 @@ public int Native_GetState(Handle plugin, int numParams)
 	{
 		return 0;
 	}
-	any state[STATE_SIZE];
+	any state[MOVEMENT_STATE_SIZE];
 	SaveState(client, state);
 	SetNativeArray(2, state, sizeof(state));
 	return 0;
@@ -219,7 +202,7 @@ public int Native_SetState(Handle plugin, int numParams)
 	{
 		return view_as<int>(false);
 	}
-	any state[STATE_SIZE];
+	any state[MOVEMENT_STATE_SIZE];
 	GetNativeArray(2, state, sizeof(state));
 	if (state[0] != STATE_VERSION)
 	{
@@ -231,16 +214,15 @@ public int Native_SetState(Handle plugin, int numParams)
 
 static bool ValidStateSize(int size)
 {
-	if (size != STATE_SIZE)
+	if (size != MOVEMENT_STATE_SIZE)
 	{
-		ThrowNativeError(SP_ERROR_NATIVE, "State size %d doesn't match MovementAPI's %d.", size, STATE_SIZE);
+		ThrowNativeError(SP_ERROR_NATIVE, "State size %d doesn't match MovementAPI's %d.", size, MOVEMENT_STATE_SIZE);
 		return false;
 	}
 	return true;
 }
 
-// Cell 0 is the layout's version, a new field bumps STATE_VERSION. States of another version are rejected.
-static void SaveState(int client, any state[STATE_SIZE])
+static void SaveState(int client, any state[MOVEMENT_STATE_SIZE])
 {
 	int i = 0;
 	state[i++] = STATE_VERSION;
@@ -258,8 +240,6 @@ static void SaveState(int client, any state[STATE_SIZE])
 	SaveVector(state, i, gF_TakeoffLadderNormal[client]);
 	state[i++] = gB_Turning[client];
 	state[i++] = gB_TurningLeft[client];
-	SaveVector(state, i, gF_OldOrigin[client]);
-	SaveVector(state, i, gF_OldVelocity[client]);
 	SaveVector(state, i, gF_OldEyeAngles[client]);
 	state[i++] = gB_OldOnGround[client];
 	state[i++] = gB_OldDucking[client];
@@ -272,7 +252,7 @@ static void SaveState(int client, any state[STATE_SIZE])
 	SaveVector(state, i, gF_PostLadderMoveVelocity[client]);
 }
 
-static void LoadState(int client, const any state[STATE_SIZE])
+static void LoadState(int client, const any state[MOVEMENT_STATE_SIZE])
 {
 	int i = 1;
 	gB_Jumped[client] = state[i++];
@@ -289,8 +269,6 @@ static void LoadState(int client, const any state[STATE_SIZE])
 	LoadVector(state, i, gF_TakeoffLadderNormal[client]);
 	gB_Turning[client] = state[i++];
 	gB_TurningLeft[client] = state[i++];
-	LoadVector(state, i, gF_OldOrigin[client]);
-	LoadVector(state, i, gF_OldVelocity[client]);
 	LoadVector(state, i, gF_OldEyeAngles[client]);
 	gB_OldOnGround[client] = state[i++];
 	gB_OldDucking[client] = state[i++];
@@ -303,7 +281,7 @@ static void LoadState(int client, const any state[STATE_SIZE])
 	LoadVector(state, i, gF_PostLadderMoveVelocity[client]);
 }
 
-static void SaveVector(any state[STATE_SIZE], int &i, const float vector[3])
+static void SaveVector(any state[MOVEMENT_STATE_SIZE], int &i, const float vector[3])
 {
 	for (int j = 0; j < 3; j++)
 	{
@@ -311,7 +289,7 @@ static void SaveVector(any state[STATE_SIZE], int &i, const float vector[3])
 	}
 }
 
-static void LoadVector(const any state[STATE_SIZE], int &i, float vector[3])
+static void LoadVector(const any state[MOVEMENT_STATE_SIZE], int &i, float vector[3])
 {
 	for (int j = 0; j < 3; j++)
 	{
@@ -322,14 +300,14 @@ static void LoadVector(const any state[STATE_SIZE], int &i, float vector[3])
 public int Native_GetCollisionCount(Handle plugin, int numParams)
 {
 	int count = gI_CollisionCount[GetNativeCell(1)];
-	return count < MAX_REPORTED_COLLISIONS ? count : MAX_REPORTED_COLLISIONS;
+	return count < MOVEMENT_MAX_COLLISIONS ? count : MOVEMENT_MAX_COLLISIONS;
 }
 
 static bool ValidCollisionIndex(int client, int num)
 {
-	if (num < 0 || num >= MAX_REPORTED_COLLISIONS)
+	if (num < 0 || num >= MOVEMENT_MAX_COLLISIONS)
 	{
-		ThrowNativeError(SP_ERROR_NATIVE, "Collision index %d out of range, must be 0 to %d.", num, MAX_REPORTED_COLLISIONS - 1);
+		ThrowNativeError(SP_ERROR_NATIVE, "Collision index %d out of range, must be 0 to %d.", num, MOVEMENT_MAX_COLLISIONS - 1);
 		return false;
 	}
 	if (num >= gI_CollisionCount[client])

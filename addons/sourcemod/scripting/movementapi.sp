@@ -4,6 +4,7 @@
 #include <dhooks>
 
 #include <movement>
+#include <movementapi>
 
 
 #pragma newdecls required
@@ -22,6 +23,8 @@ public Plugin myinfo =
 
 GameData gH_GameData;
 Handle gH_GetMaxSpeed;
+ConVar gCV_WalkableNormal;
+ConVar gCV_StandableNormal;
 int gI_Cmdnum[MAXPLAYERS + 1];
 int gI_TickCount[MAXPLAYERS + 1];
 
@@ -40,8 +43,9 @@ bool gB_Turning[MAXPLAYERS + 1];
 bool gB_TurningLeft[MAXPLAYERS + 1];
 
 float gF_OldOrigin[MAXPLAYERS + 1][3];
-float gF_OldVelocity[MAXPLAYERS + 1][3];
 float gF_OldEyeAngles[MAXPLAYERS + 1][3];
+// Lost commands skip or repeat cmdnums, so this isn't always gI_Cmdnum - 1.
+int gI_OldCmdnum[MAXPLAYERS + 1];
 bool gB_OldOnGround[MAXPLAYERS + 1];
 bool gB_OldDucking[MAXPLAYERS + 1];
 MoveType gMT_OldMovetype[MAXPLAYERS + 1];
@@ -62,6 +66,8 @@ public APLRes AskPluginLoad2(Handle myself, bool late, char[] error, int err_max
 
 public void OnPluginStart()
 {
+	gCV_WalkableNormal = FindConVar("sv_walkable_normal");
+	gCV_StandableNormal = FindConVar("sv_standable_normal");
 	HookEvents();
 	CreateGlobalForwards();
 	HookEvent("player_spawn", OnPlayerSpawn, EventHookMode_Post);
@@ -103,7 +109,7 @@ public void OnPlayerPostThinkPost(int client)
 	UpdateTurning(client, gF_OldEyeAngles[client], eyeAngles);
 	gF_OldEyeAngles[client] = eyeAngles;
 
-	Movement_GetVelocity(client, gF_OldVelocity[client]);
+	gI_OldCmdnum[client] = gI_Cmdnum[client];
 	gB_OldOnGround[client] = Movement_GetOnGround(client);
 	gB_OldDucking[client] = gB_Ducking[client];
 	gMT_OldMovetype[client] = Movement_GetMovetype(client);
@@ -170,8 +176,8 @@ static void ResetClientData(int client)
 	gB_TurningLeft[client] = false;
 	
 	gF_OldOrigin[client] = view_as<float>( { 0.0, 0.0, 0.0 } );
-	gF_OldVelocity[client] = view_as<float>( { 0.0, 0.0, 0.0 } );
 	gF_OldEyeAngles[client] = view_as<float>( { 0.0, 0.0, 0.0 } );
+	gI_OldCmdnum[client] = 0;
 	gB_OldOnGround[client] = false;
 	gB_OldDucking[client] = false;
 	gMT_OldMovetype[client] = MOVETYPE_WALK;
@@ -180,7 +186,6 @@ static void ResetClientData(int client)
 	gF_PreLadderMoveVelocity[client] = view_as<float>( { 0.0, 0.0, 0.0 } );
 	gB_TakeoffFromLadder[client] = false;
 	gF_TakeoffLadderNormal[client] = view_as<float>( { 0.0, 0.0, 0.0 } );
-	gF_PostLadderMoveOrigin[client] = view_as<float>( { 0.0, 0.0, 0.0 } );
 	gF_PostLadderMoveVelocity[client] = view_as<float>( { 0.0, 0.0, 0.0 } );
 	gB_ProcessingDuck[client] = false;
 	gB_Ducking[client] = false;
@@ -219,7 +224,7 @@ static void CheckNoclip(int client)
 		Movement_GetVelocity(client, velocity);
 
 		// Entering noclip, or leaving it on the ground
-		if (movetype == MOVETYPE_NOCLIP || gMT_OldMovetype[client] == MOVETYPE_NOCLIP && Movement_GetOnGround(client))
+		if (movetype == MOVETYPE_NOCLIP || gMT_ReportedMovetype[client] == MOVETYPE_NOCLIP && Movement_GetOnGround(client))
 		{
 			gF_LandingOrigin[client] = origin;
 			gF_NobugLandingOrigin[client] = origin;
@@ -228,15 +233,9 @@ static void CheckNoclip(int client)
 			gI_LandingCmdNum[client] = gI_Cmdnum[client];
 		}
 		// Leaving noclip or a ladder in the air, other changes like pausing are not a takeoff
-		else if (gMT_OldMovetype[client] == MOVETYPE_NOCLIP || gMT_OldMovetype[client] == MOVETYPE_LADDER && movetype == MOVETYPE_WALK)
+		else if (gMT_ReportedMovetype[client] == MOVETYPE_NOCLIP || gMT_ReportedMovetype[client] == MOVETYPE_LADDER && movetype == MOVETYPE_WALK && !Movement_GetOnGround(client))
 		{
-			gF_TakeoffOrigin[client] = origin;
-			gF_TakeoffVelocity[client] = velocity;
-			gI_TakeoffTick[client] = gI_TickCount[client];
-			gI_TakeoffCmdNum[client] = gI_Cmdnum[client];
-			gB_HitPerf[client] = false;
-			gB_Jumped[client] = false;
-			gF_TakeoffLadderNormal[client] = view_as<float>( { 0.0, 0.0, 0.0 } );
+			RecordTakeoff(client, origin, velocity, false);
 		}
 		Call_OnChangeMovetype(client, movetype);
 	}
@@ -255,14 +254,31 @@ static void CheckGround(int client)
 	}
 }
 
-void LeaveGround(int client, const float origin[3], const float velocity[3])
+void RecordTakeoff(int client, const float origin[3], const float velocity[3], bool fromLadder, bool jumped = false)
 {
 	gF_TakeoffOrigin[client] = origin;
 	gF_TakeoffVelocity[client] = velocity;
 	gI_TakeoffTick[client] = gI_TickCount[client];
 	gI_TakeoffCmdNum[client] = gI_Cmdnum[client];
-	gB_HitPerf[client] = false;
-	gB_Jumped[client] = false;
-	gF_TakeoffLadderNormal[client] = view_as<float>( { 0.0, 0.0, 0.0 } );
+	// OnJump sets these itself before the takeoff.
+	if (!jumped)
+	{
+		gB_Jumped[client] = false;
+		gB_HitPerf[client] = false;
+	}
+	if (fromLadder)
+	{
+		// Engine refreshes m_vecLadderNormal every laddering tick before any dismount branch.
+		GetEntPropVector(client, Prop_Send, "m_vecLadderNormal", gF_TakeoffLadderNormal[client]);
+	}
+	else
+	{
+		gF_TakeoffLadderNormal[client] = view_as<float>( { 0.0, 0.0, 0.0 } );
+	}
+}
+
+void LeaveGround(int client, const float origin[3], const float velocity[3])
+{
+	RecordTakeoff(client, origin, velocity, false);
 	Call_OnStopTouchGround(client, false, false, false);
 }

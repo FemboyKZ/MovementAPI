@@ -1,9 +1,5 @@
 // The engine's TryPlayerMove takes 4 bumps, gokz-momsurffix's 8.
 #define MAX_BUMPS 8
-// MOVEMENT_MAX_COLLISIONS: what the natives report.
-#define MAX_REPORTED_COLLISIONS 4
-#define STATE_SIZE 64
-#define STATE_VERSION 1
 
 static int gI_PlayerOffset;
 static int gI_MoveDataOffset;
@@ -109,9 +105,9 @@ int GetClientFromGameMovementAddress(Address addr)
 	return GetEntityFromAddress(playerAddr);
 }
 
-void HookGameMovementFunction(DynamicDetour &handle, char[] fName, DHookCallback preCallback, DHookCallback postCallback)
+void HookGameMovementFunction(char[] fName, DHookCallback preCallback, DHookCallback postCallback)
 {
-	handle = DynamicDetour.FromConf(gH_GameData, fName);
+	DynamicDetour handle = DynamicDetour.FromConf(gH_GameData, fName);
 	if (!handle)
 	{
 		SetFailState("Failed to find %s config", fName);

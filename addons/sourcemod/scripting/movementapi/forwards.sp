@@ -4,10 +4,10 @@ static Handle H_OnStartTouchGround;
 static Handle H_OnStopTouchGround;
 static Handle H_OnChangeMovetype;
 static Handle H_OnPlayerJump;
-static Handle H_OnPlayerEdgebug;
-static Handle H_OnPlayerPixelsurf;
-static Handle H_OnPlayerTexturebug;
-static Handle H_OnPlayerHeadbounce;
+Handle H_OnPlayerEdgebug;
+Handle H_OnPlayerPixelsurf;
+Handle H_OnPlayerTexturebug;
+Handle H_OnPlayerHeadbounce;
 
 Handle H_OnPlayerMovePre;
 Handle H_OnPlayerMovePost;
@@ -126,36 +126,9 @@ void Call_OnPlayerJump(int client, bool jumpbug)
 	Call_Finish();
 }
 
-void Call_OnPlayerEdgebug(int client, float origin[3], float velocity[3])
+void Call_OnPlayerClip(Handle fwd, int client, const float origin[3], const float velocity[3])
 {
-	Call_StartForward(H_OnPlayerEdgebug);
-	Call_PushCell(client);
-	Call_PushArray(origin, 3);
-	Call_PushArray(velocity, 3);
-	Call_Finish();
-}
-
-void Call_OnPlayerPixelsurf(int client, float origin[3], float velocity[3])
-{
-	Call_StartForward(H_OnPlayerPixelsurf);
-	Call_PushCell(client);
-	Call_PushArray(origin, 3);
-	Call_PushArray(velocity, 3);
-	Call_Finish();
-}
-
-void Call_OnPlayerTexturebug(int client, float origin[3], float velocity[3])
-{
-	Call_StartForward(H_OnPlayerTexturebug);
-	Call_PushCell(client);
-	Call_PushArray(origin, 3);
-	Call_PushArray(velocity, 3);
-	Call_Finish();
-}
-
-void Call_OnPlayerHeadbounce(int client, float origin[3], float velocity[3])
-{
-	Call_StartForward(H_OnPlayerHeadbounce);
+	Call_StartForward(fwd);
 	Call_PushCell(client);
 	Call_PushArray(origin, 3);
 	Call_PushArray(velocity, 3);
