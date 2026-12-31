@@ -6,7 +6,7 @@ A SourceMod API focused on player movement in the form of a [function stock libr
 
 ## Requirements
 
-- SourceMod ^1.11
+- SourceMod ^1.12
 
 ## Plugin Installation
 

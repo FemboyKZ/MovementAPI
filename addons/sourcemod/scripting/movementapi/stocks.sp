@@ -1,6 +1,3 @@
-// The engine's TryPlayerMove takes 4 bumps, gokz-momsurffix's 8.
-#define MAX_BUMPS 8
-
 static int gI_PlayerOffset;
 static int gI_MoveDataOffset;
 static int gI_VelocityOffset;
@@ -105,7 +102,7 @@ int GetClientFromGameMovementAddress(Address addr)
 	return GetEntityFromAddress(playerAddr);
 }
 
-void HookGameMovementFunction(char[] fName, DHookCallback preCallback, DHookCallback postCallback)
+void HookGameMovementFunction(const char[] fName, DHookCallback preCallback, DHookCallback postCallback)
 {
 	DynamicDetour handle = DynamicDetour.FromConf(gH_GameData, fName);
 	if (!handle)

@@ -248,8 +248,6 @@ static void SaveState(int client, any state[MOVEMENT_STATE_SIZE])
 	state[i++] = gB_Ducking[client];
 	state[i++] = gB_Duckbugged[client];
 	state[i++] = gB_Jumpbugged[client];
-	// A ladder takeoff can read it before this tick's LadderMove sets it.
-	SaveVector(state, i, gF_PostLadderMoveVelocity[client]);
 }
 
 static void LoadState(int client, const any state[MOVEMENT_STATE_SIZE])
@@ -278,7 +276,6 @@ static void LoadState(int client, const any state[MOVEMENT_STATE_SIZE])
 	gB_Ducking[client] = state[i++];
 	gB_Duckbugged[client] = state[i++];
 	gB_Jumpbugged[client] = state[i++];
-	LoadVector(state, i, gF_PostLadderMoveVelocity[client]);
 }
 
 static void SaveVector(any state[MOVEMENT_STATE_SIZE], int &i, const float vector[3])

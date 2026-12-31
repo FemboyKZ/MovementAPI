@@ -1,3 +1,5 @@
+// The engine's TryPlayerMove takes 4 bumps, gokz-momsurffix's 8.
+#define MAX_BUMPS             8
 #define NON_JUMP_VELOCITY     140.0
 // TryPlayerMove rounds fractions below this to 0.
 #define FRACTION_ZERO         0.0001
@@ -38,10 +40,10 @@ static float gF_PendingClipVelocity[MAXPLAYERS + 1][3];
 float gF_Origin[MAXPLAYERS + 1][3];
 float gF_Velocity[MAXPLAYERS + 1][3];
 
+static MoveType gMT_PreLadderMoveType[MAXPLAYERS + 1];
 float gF_PreLadderMoveVelocity[MAXPLAYERS + 1][3];
 bool gB_TakeoffFromLadder[MAXPLAYERS + 1];
 float gF_TakeoffLadderNormal[MAXPLAYERS + 1][3];
-float gF_PostLadderMoveVelocity[MAXPLAYERS + 1][3];
 
 bool gB_ProcessingDuck[MAXPLAYERS + 1];
 bool gB_Ducking[MAXPLAYERS + 1];
@@ -164,6 +166,7 @@ public MRESReturn DHooks_OnLadderMove_Pre(Address pThis)
 	UpdateMoveData(pThis, client, H_OnLadderMovePre);
 
 	gF_PreLadderMoveVelocity[client] = gF_Velocity[client];
+	gMT_PreLadderMoveType[client] = Movement_GetMovetype(client);
 
 	return MRES_Ignored;
 }
@@ -171,7 +174,6 @@ public MRESReturn DHooks_OnLadderMove_Pre(Address pThis)
 public MRESReturn DHooks_OnLadderMove_Post(Address pThis, DHookReturn hReturn)
 {
 	// While the movetype changed here, the vertical velocity is not yet updated.
-	// gF_PostLadderMoveVelocity can be incorrect here.
 	int client = GetClientFromGameMovementAddress(pThis);
 	if (!IsPlayerAlive(client) || Movement_GetMovetype(client) == MOVETYPE_NOCLIP)
 	{
@@ -181,7 +183,6 @@ public MRESReturn DHooks_OnLadderMove_Post(Address pThis, DHookReturn hReturn)
 	// Movement_OnChangeMovetype fires before UpdateMoveData, and plugins read these in it.
 	GameMove_GetOrigin(pThis, gF_Origin[client]);
 	GameMove_GetVelocity(pThis, gF_Velocity[client]);
-	gF_PostLadderMoveVelocity[client] = gF_Velocity[client];
 	bool returnValue = DHookGetReturn(hReturn);
 	bool tookOff, landed;
 	// If this returns false, and the movetype was originally MOVETYPE_LADDER, that means the player will change movetype and takeoff (LAJ)
@@ -189,40 +190,35 @@ public MRESReturn DHooks_OnLadderMove_Post(Address pThis, DHookReturn hReturn)
 	// The current movetype here is still ladder, but it will change right after this function call.
 	if (!returnValue && Movement_GetMovetype(client) == MOVETYPE_LADDER)
 	{
-		RecordTakeoff(client, gF_Origin[client], gF_Velocity[client], true);
-		tookOff = true;
+		tookOff = LadderTakeoff(client);
 		// Another plugin can put the player on the ladder after our OnPlayerRunCmd.
 		gMT_ReportedMovetype[client] = MOVETYPE_LADDER;
 		Call_OnChangeMovetype(client, MOVETYPE_WALK);
 	}
-	else if (returnValue && gMT_ReportedMovetype[client] != MOVETYPE_LADDER)
+	else if (returnValue && gMT_ReportedMovetype[client] != MOVETYPE_LADDER && Movement_GetMovetype(client) == MOVETYPE_LADDER)
 	{
-		if (Movement_GetMovetype(client) == MOVETYPE_LADDER)
-		{
-			gF_LandingOrigin[client] = gF_Origin[client];
-			// We don't really care about nobug origin when player lands on ladder.
-			gF_NobugLandingOrigin[client] = gF_LandingOrigin[client];
-			gF_LandingVelocity[client] = gF_PreLadderMoveVelocity[client];
-			gI_LandingCmdNum[client] = gI_Cmdnum[client];
-			gI_LandingTick[client] = gI_TickCount[client];
-			landed = true;
-			Call_OnChangeMovetype(client, MOVETYPE_LADDER);
-		}
+		gF_LandingOrigin[client] = gF_Origin[client];
+		// We don't really care about nobug origin when player lands on ladder.
+		gF_NobugLandingOrigin[client] = gF_LandingOrigin[client];
+		gF_LandingVelocity[client] = gF_PreLadderMoveVelocity[client];
+		gI_LandingCmdNum[client] = gI_Cmdnum[client];
+		gI_LandingTick[client] = gI_TickCount[client];
+		landed = true;
+		Call_OnChangeMovetype(client, MOVETYPE_LADDER);
 	}
-	else if (returnValue && gMT_ReportedMovetype[client] == MOVETYPE_LADDER
+	else if (returnValue && gMT_PreLadderMoveType[client] == MOVETYPE_LADDER
 		&& Movement_GetMovetype(client) == MOVETYPE_WALK)
 	{
 		// Jumping away from the ladder. The movetype switch is the engine's own verdict,
 		// its LadderMove IN_JUMP branch already set movetype and velocity (ladderNormal * 270),
 		// so no need to re-derive the button and m_ignoreLadderJumpTime condition here.
 		gB_TakeoffFromLadder[client] = true;
-		RecordTakeoff(client, gF_Origin[client], gF_Velocity[client], true);
-		tookOff = true;
+		tookOff = LadderTakeoff(client);
+		gMT_ReportedMovetype[client] = MOVETYPE_LADDER;
 		Call_OnChangeMovetype(client, MOVETYPE_WALK);
 	}
 	if (UpdateMoveData(pThis, client, H_OnLadderMovePost) != Plugin_Continue)
 	{
-		gF_PostLadderMoveVelocity[client] = gF_Velocity[client];
 		if (tookOff)
 		{
 			gF_TakeoffOrigin[client] = gF_Origin[client];
@@ -237,6 +233,17 @@ public MRESReturn DHooks_OnLadderMove_Post(Address pThis, DHookReturn hReturn)
 	return MRES_Ignored;
 }
 
+// Leaving a ladder onto the floor isn't a takeoff. A jump from there is recorded by OnJump.
+static bool LadderTakeoff(int client)
+{
+	if (Movement_GetOnGround(client))
+	{
+		return false;
+	}
+	RecordTakeoff(client, gF_Origin[client], gF_Velocity[client], true);
+	return true;
+}
+
 public MRESReturn DHooks_OnFullLadderMove_Pre(Address pThis)
 {
 	int client = GetClientFromGameMovementAddress(pThis);
@@ -246,6 +253,18 @@ public MRESReturn DHooks_OnFullLadderMove_Pre(Address pThis)
 	}
 	UpdateMoveData(pThis, client, H_OnFullLadderMovePre);
 
+	return MRES_Ignored;
+}
+
+public MRESReturn DHooks_OnFullLadderMove_Post(Address pThis)
+{
+	int client = GetClientFromGameMovementAddress(pThis);
+	if (!IsPlayerAlive(client) || Movement_GetMovetype(client) == MOVETYPE_NOCLIP)
+	{
+		return MRES_Ignored;
+	}
+
+	UpdateMoveData(pThis, client, H_OnFullLadderMovePost);
 	return MRES_Ignored;
 }
 
@@ -290,9 +309,6 @@ public MRESReturn DHooks_OnJump_Post(Address pThis, DHookParam hParams)
 	{
 		return MRES_Ignored;
 	}
-	// We need to update LadderMove velocity again in case of jumping.
-	GameMove_GetVelocity(pThis, gF_PostLadderMoveVelocity[client]);
-
 	// Current origin because the player hasn't moved yet.
 	RecordTakeoff(client, gF_Origin[client], gF_Velocity[client], gB_TakeoffFromLadder[client], true);
 
@@ -307,17 +323,6 @@ public MRESReturn DHooks_OnJump_Post(Address pThis, DHookParam hParams)
 	return MRES_Ignored;
 }
 
-public MRESReturn DHooks_OnFullLadderMove_Post(Address pThis)
-{
-	int client = GetClientFromGameMovementAddress(pThis);
-	if (!IsPlayerAlive(client) || Movement_GetMovetype(client) == MOVETYPE_NOCLIP)
-	{
-		return MRES_Ignored;
-	}
-
-	UpdateMoveData(pThis, client, H_OnFullLadderMovePost);
-	return MRES_Ignored;
-}
 // We hook AirAccelerate because TryPlayerMove in AirMove can change velocity
 // AirAccelerate velocity is required for nobug landing origin.
 public MRESReturn DHooks_OnAirAccelerate_Pre(Address pThis, DHookParam hParams)
@@ -480,13 +485,8 @@ public MRESReturn DHooks_OnCategorizePosition_Post(Address pThis)
 			{
 				velocity = gF_PostWalkMoveVelocity[client];
 			}
-			else if (hadLadderMoveType)
-			{
-				velocity = gF_PostLadderMoveVelocity[client];
-			}
 			else
 			{
-				// Can run before this tick's LadderMove, where gF_PostLadderMoveVelocity is still last tick's.
 				velocity = gF_Velocity[client];
 			}
 			bool ladderJump = hadLadderMoveType && !gB_WalkMoved[client] && Movement_GetMovetype(client) != MOVETYPE_LADDER;
@@ -625,7 +625,7 @@ public MRESReturn DHooks_OnTryPlayerMove_Post(Address pThis, DHookReturn hReturn
 	}
 
 	// Started in the air: walking on ground keeps FL_ONGROUND set.
-	if ((GetEntityFlags(client) & FL_ONGROUND) == 0 && Movement_GetMovetype(client) == MOVETYPE_WALK)
+	if (!Movement_GetOnGround(client) && Movement_GetMovetype(client) == MOVETYPE_WALK)
 	{
 		int clip = ClassifyAirClip(client);
 		// WaterMove's clips are swimming, but a head bounce happens in water too.

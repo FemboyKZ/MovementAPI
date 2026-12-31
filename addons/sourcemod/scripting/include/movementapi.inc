@@ -109,14 +109,14 @@ forward void Movement_OnStartTouchGround(int client);
 forward void Movement_OnStopTouchGround(int client, bool jumped, bool ladderJump, bool jumpbug);
 
 /**
- * Called when a player starts ducking.
+ * Called when a player starts ducking. A change made in noclip is reported after leaving it.
  *
  * @param client		Client index.
  */
 forward void Movement_OnStartDucking(int client);
 
 /**
- * Called when a player stops ducking.
+ * Called when a player stops ducking. A change made in noclip is reported after leaving it.
  *
  * @param client		Client index.
  */
@@ -195,7 +195,7 @@ forward Action Movement_OnPlayerMovePre(int client, float origin[3], float veloc
 forward Action Movement_OnPlayerMovePost(int client, float origin[3], float velocity[3]);
 
 /**
- * Called before Duck movement function is called.
+ * Called before Duck movement function is called. Not called in noclip.
  * Modifying origin or velocity parameters will change player's origin and velocity accordingly.
  *
  * @param client       Client index.
@@ -206,7 +206,7 @@ forward Action Movement_OnPlayerMovePost(int client, float origin[3], float velo
 forward Action Movement_OnDuckPre(int client, float origin[3], float velocity[3]);
 
 /**
- * Called after Duck movement function is called.
+ * Called after Duck movement function is called. Not called in noclip.
  * Modifying origin or velocity parameters will change player's origin and velocity accordingly.
  *
  * @param client       Client index.
@@ -217,7 +217,7 @@ forward Action Movement_OnDuckPre(int client, float origin[3], float velocity[3]
 forward Action Movement_OnDuckPost(int client, float origin[3], float velocity[3]);
 
 /**
- * Called before LadderMove movement function is called.
+ * Called before LadderMove movement function is called. Not called in noclip.
  * Modifying origin or velocity parameters will change player's origin and velocity accordingly.
  *
  * @param client       Client index.
@@ -228,7 +228,7 @@ forward Action Movement_OnDuckPost(int client, float origin[3], float velocity[3
 forward Action Movement_OnLadderMovePre(int client, float origin[3], float velocity[3]);
 
 /**
- * Called after LadderMove movement function is called.
+ * Called after LadderMove movement function is called. Not called in noclip.
  * Modifying origin or velocity parameters will change player's origin and velocity accordingly.
  *
  * @param client       Client index.
@@ -585,7 +585,7 @@ native void Movement_SetLandingOrigin(int client, const float origin[3]);
  */
 native void Movement_SetLandingVelocity(int client, const float velocity[3]);
 
-#define MOVEMENT_STATE_SIZE 64
+#define MOVEMENT_STATE_SIZE 61
 
 /**
  * Get what MovementAPI tracks about the player between ticks (takeoff, landing, perf, turning),
